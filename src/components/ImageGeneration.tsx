@@ -1,10 +1,10 @@
 import React, { useState, useEffect, useRef } from "react";
-import { Image as ImageIcon, CheckCircle2, XCircle, Loader2, Play, Pause, Link2, Video as VideoIcon, RefreshCw, Download, Upload, Edit3, Copy } from "lucide-react";
+import { Image as ImageIcon, CheckCircle2, XCircle, Loader2, Play, Pause, Link2, Video as VideoIcon, Download, Upload, Edit3, Copy } from "lucide-react";
 import { Button } from "./ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "./ui/card";
 import { Progress } from "./ui/progress";
 import { useProject } from "../lib/project-context";
-import { generateImage, estimateCost, convertImageToVideo, exportImageToFolder, importVideo, DEFAULT_OPENAI_IMAGE_MODEL } from "../lib/image-api";
+import { generateImage, estimateCost, exportImageToFolder, importVideo, DEFAULT_OPENAI_IMAGE_MODEL } from "../lib/image-api";
 import { SceneData, SceneGroup, MediaVersion } from "../types";
 import { v4 as uuidv4 } from 'uuid';
 import { ImageModal } from "./ImageModal";
@@ -15,7 +15,7 @@ import { formatTime } from "../lib/utils";
 
 interface GenerationStatus {
   id: string; // scene sequence or group ID
-  status: "pending" | "generating" | "completed" | "failed" | "reused" | "converting_video";
+  status: "pending" | "generating" | "completed" | "failed" | "reused";
   error?: string;
   imageUrl?: string;
   label: string; // Display label
@@ -361,50 +361,6 @@ export const ImageGeneration: React.FC<{ onNext: () => void }> = ({ onNext }) =>
     }
 
     generateAllImages();
-  };
-
-  const handleConvertToVideo = async (groupId: string) => {
-    if (!project || !project.apiKey) return;
-
-    const group = project.sceneGroups?.find(g => g.id === groupId);
-    if (!group || !group.imagePath) return;
-
-    updateStatus(groupId, { status: "converting_video" });
-
-    try {
-      const videoCount = group.mediaVersions?.filter(v => v.type === 'video').length || 0;
-      const videoLabel = videoCount === 0 ? 'Video v1' : `Video v${videoCount + 1}`;
-
-      const result = await convertImageToVideo({
-        imageUrl: group.imagePath,
-        prompt: group.prompt,
-        provider: 'grok',
-        apiKey: project.apiKey,
-      });
-
-      if (result.success && result.videoData) {
-        const videoUrl = createBlobURL(result.videoData, { groupId, versionLabel: videoLabel });
-        await addMediaVersion(groupId, videoUrl, 'video', videoLabel);
-        updateStatus(groupId, {
-          status: "completed",
-          imageUrl: videoUrl,
-          hasVideo: true,
-        });
-      } else {
-        throw new Error(result.error || "Video conversion failed");
-      }
-    } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : "Unknown error";
-      updateStatus(groupId, {
-        status: "completed", // Keep as completed since image exists
-        error: `Video conversion failed: ${errorMessage}`,
-      });
-    }
-  };
-
-  const handleRetryVideo = async (groupId: string) => {
-    // Same as convert to video - adds another version
-    await handleConvertToVideo(groupId);
   };
 
   const handleSelectVersion = (groupId: string, versionId: string) => {
@@ -916,7 +872,7 @@ export const ImageGeneration: React.FC<{ onNext: () => void }> = ({ onNext }) =>
                       {status.status === "failed" && (
                         <XCircle className="w-5 h-5 text-red-600" />
                       )}
-                      {(status.status === "generating" || status.status === "converting_video") && (
+                      {status.status === "generating" && (
                         <Loader2 className="w-5 h-5 text-blue-600 animate-spin" />
                       )}
                       {status.status === "pending" && (
@@ -929,11 +885,6 @@ export const ImageGeneration: React.FC<{ onNext: () => void }> = ({ onNext }) =>
                         {group.isReusedGroup && (
                           <div className="text-xs bg-blue-500/20 text-blue-700 px-1.5 py-0.5 rounded">
                             Reused
-                          </div>
-                        )}
-                        {status.status === "converting_video" && (
-                          <div className="text-xs bg-purple-500/20 text-purple-700 px-1.5 py-0.5 rounded">
-                            Converting...
                           </div>
                         )}
                         {isExported && (
@@ -1064,19 +1015,6 @@ export const ImageGeneration: React.FC<{ onNext: () => void }> = ({ onNext }) =>
                             </div>
                           )}
 
-                          {/* Video Conversion Button */}
-                          {status.status === "completed" && !status.hasVideo && !group.isReusedGroup && (
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              className="w-full"
-                              onClick={() => handleConvertToVideo(group.id)}
-                            >
-                              <VideoIcon className="w-3 h-3 mr-1" />
-                              Convert to Video
-                            </Button>
-                          )}
-
                           {/* Version Picker */}
                           {group.mediaVersions && group.mediaVersions.length > 1 && (
                             <div className="space-y-1">
@@ -1098,17 +1036,6 @@ export const ImageGeneration: React.FC<{ onNext: () => void }> = ({ onNext }) =>
                                         {version.label}
                                         {isActive && " ✓"}
                                       </Button>
-                                      {isVideo && (
-                                        <Button
-                                          size="sm"
-                                          variant="ghost"
-                                          className="text-xs px-2 py-1 h-auto"
-                                          onClick={() => handleRetryVideo(group.id)}
-                                          title="Retry video generation"
-                                        >
-                                          <RefreshCw className="w-3 h-3" />
-                                        </Button>
-                                      )}
                                     </div>
                                   );
                                 })}

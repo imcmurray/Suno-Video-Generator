@@ -437,7 +437,7 @@ Between scenes, you can add crossfade effects using Remotion's transition utilit
 
 ## 🔮 Future Enhancements
 
-- [x] Video clips instead of static images ✅ (Grok video generation + import support)
+- [x] Video clips instead of static images ✅ (export the still, animate it in the Grok UI, import the video back)
 - [x] Lyric overlay on video ✅ (Karaoke-style lyrics during playback)
 - [ ] Crossfade transitions between scenes
 - [ ] Multiple visual styles per song

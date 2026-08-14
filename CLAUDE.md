@@ -344,7 +344,7 @@ Edit `assemble_video.py` to:
 - Verify video/audio sync manually
 
 ### Extension Ideas
-- ✅ Support for video clips instead of static images (Grok video generation + import)
+- ✅ Support for video clips instead of static images (export the still, animate it in the Grok UI, import the video back)
 - ✅ Lyric overlay on video (Karaoke-style lyrics during playback)
 - ✅ Web UI for configuration (React + Shadcn/ui)
 - Transition effects between scenes
