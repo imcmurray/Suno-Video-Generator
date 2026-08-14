@@ -3,10 +3,19 @@ import { Upload, FileAudio, FileText, Sparkles, FileJson, FileArchive } from "lu
 import { Button } from "./ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "./ui/card";
 import { Input } from "./ui/input";
+import { FileInput } from "./ui/file-input";
 import { Label } from "./ui/label";
 import { useProject } from "../lib/project-context";
 import { srtToProjectData } from "../lib/srt-parser";
-import { estimateCost, APIProvider, enhanceAllPromptsWithTheme } from "../lib/image-api";
+import { createOptimizedSceneGroups } from "../lib/scene-grouper";
+import { formatTime } from "../lib/utils";
+import {
+  estimateCost,
+  APIProvider,
+  OpenAIImageModel,
+  OPENAI_IMAGE_MODELS,
+  DEFAULT_OPENAI_IMAGE_MODEL,
+} from "../lib/image-api";
 import { loadProject, importCompleteProject } from "../lib/project-storage";
 
 export const ProjectSetup: React.FC<{ onComplete: () => void }> = ({ onComplete }) => {
@@ -20,18 +29,56 @@ export const ProjectSetup: React.FC<{ onComplete: () => void }> = ({ onComplete 
     completeProject?: File;
   }>({});
   const [apiProvider, setApiProvider] = useState<APIProvider>("openai");
+  const [imageModel, setImageModel] = useState<OpenAIImageModel>(DEFAULT_OPENAI_IMAGE_MODEL);
   const [apiKey, setApiKey] = useState("");
   const [baseStyle, setBaseStyle] = useState("photorealistic, cinematic");
   const [loading, setLoading] = useState(false);
   const [loadingStatus, setLoadingStatus] = useState<string>("");
   const [error, setError] = useState<string | null>(null);
+  // Parsed straight from the chosen SRT so the cost shown is the real one
+  const [srtPreview, setSrtPreview] = useState<{
+    lines: number;
+    groups: number;
+    uniqueImages: number;
+    durationSeconds: number;
+  } | null>(null);
 
   const handleFileChange = (type: "srt" | "audio" | "sunoStyle" | "project" | "completeProject") => (
     e: React.ChangeEvent<HTMLInputElement>
   ) => {
     const file = e.target.files?.[0];
-    if (file) {
-      setFiles((prev) => ({ ...prev, [type]: file }));
+    if (!file) return;
+
+    setFiles((prev) => ({ ...prev, [type]: file }));
+
+    if (type === "srt") {
+      previewSrt(file);
+    }
+  };
+
+  /**
+   * Parse the SRT up front (no API calls) so the user sees the real line count,
+   * song length and image count before spending anything.
+   */
+  const previewSrt = async (file: File) => {
+    try {
+      const projectData = srtToProjectData(await file.text(), "", baseStyle);
+      const { sceneGroups, stats } = createOptimizedSceneGroups(
+        projectData.scenes,
+        projectData.metadata.extractedStyleElements,
+        baseStyle
+      );
+
+      setSrtPreview({
+        lines: projectData.scenes.length,
+        groups: sceneGroups.length,
+        uniqueImages: stats.uniqueImageCount,
+        durationSeconds: projectData.scenes[projectData.scenes.length - 1]?.end ?? 0,
+      });
+      setError(null);
+    } catch (err) {
+      setSrtPreview(null);
+      setError(err instanceof Error ? `Could not read SRT: ${err.message}` : "Could not read SRT");
     }
   };
 
@@ -64,44 +111,9 @@ export const ProjectSetup: React.FC<{ onComplete: () => void }> = ({ onComplete 
       setLoadingStatus("Generating basic prompts...");
       const projectData = srtToProjectData(srtText, sunoStyleText, baseStyle);
 
-      // Enhance all prompts with AI (theme-aware)
-      let enhancementFailed = false;
-      if (projectData.sceneGroups && projectData.sceneGroups.length > 0) {
-        try {
-          setLoadingStatus(`Enhancing ${projectData.sceneGroups.length} prompts with AI...`);
-          console.log('Enhancing prompts with AI...');
-
-          // Extract basic prompts
-          const basicPrompts = projectData.sceneGroups.map(group => group.prompt);
-
-          // Enhance with theme context
-          const themeContext = {
-            sunoStyle: sunoStyleText,
-            genre: projectData.metadata.extractedStyleElements.genres.join(', '),
-            mood: projectData.metadata.extractedStyleElements.mood,
-          };
-
-          const enhancedPrompts = await enhanceAllPromptsWithTheme(
-            basicPrompts,
-            apiProvider,
-            apiKey,
-            themeContext
-          );
-
-          // Update scene groups with enhanced prompts and set default to "enhanced"
-          projectData.sceneGroups = projectData.sceneGroups.map((group, index) => ({
-            ...group,
-            enhancedPrompt: enhancedPrompts[index],
-            selectedPromptType: "enhanced" as const,
-          }));
-
-          console.log('Prompt enhancement complete!');
-        } catch (enhanceError) {
-          console.error('Prompt enhancement failed, continuing with basic prompts:', enhanceError);
-          enhancementFailed = true;
-          // Don't fail project creation - continue with basic prompts only
-        }
-      }
+      // NOTE: prompts are enhanced in Step 3 (Edit Prompts), not here.
+      // Enhancement is per scene *group*, and groups don't exist until the
+      // user has confirmed the grouping in Step 2.
 
       setLoadingStatus("Creating project...");
 
@@ -119,6 +131,7 @@ export const ProjectSetup: React.FC<{ onComplete: () => void }> = ({ onComplete 
         sunoStyleFile: files.sunoStyle,
         apiProvider,
         apiKey,
+        imageModel,
         imageGenerationProgress: {
           total: projectData.scenes.length,
           completed: 0,
@@ -127,11 +140,6 @@ export const ProjectSetup: React.FC<{ onComplete: () => void }> = ({ onComplete 
       });
 
       setApiConfig(apiProvider, apiKey);
-
-      // Show warning if enhancement failed but project succeeded
-      if (enhancementFailed) {
-        setError("Project created successfully, but AI prompt enhancement failed. You can generate enhanced prompts later from the Edit Scene Prompts page.");
-      }
 
       // Move to next step
       onComplete();
@@ -222,6 +230,7 @@ export const ProjectSetup: React.FC<{ onComplete: () => void }> = ({ onComplete 
         srtFile: files.project, // Use project file as placeholder
         apiProvider: apiProvider, // User can override
         apiKey, // User must provide API key
+        imageModel,
         imageGenerationProgress: importedData.imageGenerationProgress || {
           total: importedData.scenes?.length || 0,
           completed: 0,
@@ -248,11 +257,6 @@ export const ProjectSetup: React.FC<{ onComplete: () => void }> = ({ onComplete 
   const handleImportCompleteProject = async () => {
     if (!files.completeProject) {
       setError("Please upload a complete project ZIP file");
-      return;
-    }
-
-    if (!apiKey) {
-      setError("Please enter your API key");
       return;
     }
 
@@ -283,6 +287,7 @@ export const ProjectSetup: React.FC<{ onComplete: () => void }> = ({ onComplete 
         sunoStyleFile: sunoStyleFile, // Restored style file from ZIP
         apiProvider: apiProvider, // User can override
         apiKey, // User must provide API key
+        imageModel,
         imageGenerationProgress: importedData.imageGenerationProgress || {
           total: importedData.scenes?.length || 0,
           completed: 0,
@@ -309,8 +314,8 @@ export const ProjectSetup: React.FC<{ onComplete: () => void }> = ({ onComplete 
     }
   };
 
-  const estimatedCost = files.srt
-    ? estimateCost(files.srt ? 30 : 0, apiProvider, "hd") // Estimate ~30 scenes
+  const estimatedCost = srtPreview
+    ? estimateCost(srtPreview.uniqueImages, apiProvider, imageModel)
     : 0;
 
   return (
@@ -377,12 +382,10 @@ export const ProjectSetup: React.FC<{ onComplete: () => void }> = ({ onComplete 
                   <FileJson className="w-4 h-4" />
                   Project JSON File *
                 </Label>
-                <Input
+                <FileInput
                   id="project-file"
-                  type="file"
                   accept=".json"
                   onChange={handleFileChange("project")}
-                  className="file:mr-4 file:py-2 file:px-4 file:rounded-md file:border-0 file:text-sm file:font-semibold file:bg-primary file:text-primary-foreground hover:file:bg-primary/90 cursor-pointer text-foreground"
                 />
                 {files.project && (
                   <p className="text-sm text-muted-foreground">
@@ -402,12 +405,10 @@ export const ProjectSetup: React.FC<{ onComplete: () => void }> = ({ onComplete 
                   <FileArchive className="w-4 h-4" />
                   Complete Project ZIP File *
                 </Label>
-                <Input
+                <FileInput
                   id="complete-project-file"
-                  type="file"
                   accept=".zip"
                   onChange={handleFileChange("completeProject")}
-                  className="file:mr-4 file:py-2 file:px-4 file:rounded-md file:border-0 file:text-sm file:font-semibold file:bg-primary file:text-primary-foreground hover:file:bg-primary/90 cursor-pointer text-foreground"
                 />
                 {files.completeProject && (
                   <p className="text-sm text-muted-foreground">
@@ -428,12 +429,10 @@ export const ProjectSetup: React.FC<{ onComplete: () => void }> = ({ onComplete 
                     <FileText className="w-4 h-4" />
                     SRT Subtitle File *
                   </Label>
-                  <Input
+                  <FileInput
                     id="srt-file"
-                    type="file"
                     accept=".srt"
                     onChange={handleFileChange("srt")}
-                    className="file:mr-4 file:py-2 file:px-4 file:rounded-md file:border-0 file:text-sm file:font-semibold file:bg-primary file:text-primary-foreground hover:file:bg-primary/90 cursor-pointer text-foreground"
                   />
                   {files.srt && (
                     <p className="text-sm text-muted-foreground">
@@ -451,12 +450,10 @@ export const ProjectSetup: React.FC<{ onComplete: () => void }> = ({ onComplete 
                   <FileAudio className="w-4 h-4" />
                   Audio File (WAV/MP3) *
                 </Label>
-                <Input
+                <FileInput
                   id="audio-file"
-                  type="file"
                   accept=".wav,.mp3,.m4a"
                   onChange={handleFileChange("audio")}
-                  className="file:mr-4 file:py-2 file:px-4 file:rounded-md file:border-0 file:text-sm file:font-semibold file:bg-primary file:text-primary-foreground hover:file:bg-primary/90 cursor-pointer text-foreground"
                 />
                 {files.audio && (
                   <p className="text-sm text-muted-foreground">
@@ -478,12 +475,10 @@ export const ProjectSetup: React.FC<{ onComplete: () => void }> = ({ onComplete 
                   <Sparkles className="w-4 h-4" />
                   Suno Style Prompt (Optional)
                 </Label>
-                <Input
+                <FileInput
                   id="style-file"
-                  type="file"
                   accept=".txt"
                   onChange={handleFileChange("sunoStyle")}
-                  className="file:mr-4 file:py-2 file:px-4 file:rounded-md file:border-0 file:text-sm file:font-semibold file:bg-primary file:text-primary-foreground hover:file:bg-primary/90 cursor-pointer text-foreground"
                 />
                 {files.sunoStyle && (
                   <p className="text-sm text-muted-foreground">
@@ -516,14 +511,39 @@ export const ProjectSetup: React.FC<{ onComplete: () => void }> = ({ onComplete 
                 value={apiProvider}
                 onChange={(e) => setApiProvider(e.target.value as APIProvider)}
               >
-                <option value="openai">OpenAI DALL-E 3</option>
+                <option value="openai">OpenAI</option>
                 <option value="grok">Grok (xAI)</option>
               </select>
             </div>
 
+            {/* Image model (OpenAI only - Grok exposes a single image model) */}
+            {apiProvider === "openai" && (
+              <div className="space-y-2">
+                <Label htmlFor="image-model">Image Model</Label>
+                <select
+                  id="image-model"
+                  className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+                  value={imageModel}
+                  onChange={(e) => setImageModel(e.target.value as OpenAIImageModel)}
+                >
+                  {(Object.keys(OPENAI_IMAGE_MODELS) as OpenAIImageModel[]).map((id) => (
+                    <option key={id} value={id}>
+                      {OPENAI_IMAGE_MODELS[id].label}
+                    </option>
+                  ))}
+                </select>
+                <p className="text-xs text-muted-foreground">
+                  {OPENAI_IMAGE_MODELS[imageModel].description} · ~$
+                  {OPENAI_IMAGE_MODELS[imageModel].costPerImage.toFixed(2)} per image
+                </p>
+              </div>
+            )}
+
             {/* API Key */}
             <div className="space-y-2">
-              <Label htmlFor="api-key">API Key *</Label>
+              <Label htmlFor="api-key">
+                API Key {mode === "import-complete" ? "(optional)" : "*"}
+              </Label>
               <Input
                 id="api-key"
                 type="password"
@@ -532,7 +552,9 @@ export const ProjectSetup: React.FC<{ onComplete: () => void }> = ({ onComplete 
                 onChange={(e) => setApiKey(e.target.value)}
               />
               <p className="text-xs text-muted-foreground">
-                Your API key will not be stored permanently
+                Kept in memory for this session only - never written to disk or into exports.
+                {mode === "import-complete" &&
+                  " A complete project already contains its media, so a key is only needed if you want to generate or enhance more."}
               </p>
             </div>
 
@@ -553,13 +575,19 @@ export const ProjectSetup: React.FC<{ onComplete: () => void }> = ({ onComplete 
                   </p>
                 </div>
 
-                {/* Cost Estimate */}
-                {estimatedCost > 0 && (
-                  <div className="p-4 bg-muted rounded-lg">
+                {/* Cost Estimate - computed from the actual SRT */}
+                {srtPreview && (
+                  <div className="p-4 bg-muted rounded-lg space-y-1">
                     <p className="text-sm font-medium">Estimated Cost</p>
                     <p className="text-2xl font-bold">${estimatedCost.toFixed(2)}</p>
                     <p className="text-xs text-muted-foreground">
-                      Based on ~30 scenes at $0.08 per image (DALL-E 3 HD)
+                      {srtPreview.lines} lyric lines · {formatTime(srtPreview.durationSeconds)} ·{" "}
+                      {srtPreview.groups} scenes, {srtPreview.uniqueImages} images to generate
+                      {srtPreview.groups > srtPreview.uniqueImages &&
+                        ` (${srtPreview.groups - srtPreview.uniqueImages} reused)`}
+                    </p>
+                    <p className="text-xs text-muted-foreground">
+                      You can regroup scenes in the next step, which changes this number.
                     </p>
                   </div>
                 )}
@@ -586,9 +614,8 @@ export const ProjectSetup: React.FC<{ onComplete: () => void }> = ({ onComplete 
           }
           disabled={
             loading ||
-            !apiKey ||
-            (mode === "create" && (!files.srt || !files.audio)) ||
-            (mode === "import" && (!files.project || !files.audio)) ||
+            (mode === "create" && (!apiKey || !files.srt || !files.audio)) ||
+            (mode === "import" && (!apiKey || !files.project || !files.audio)) ||
             (mode === "import-complete" && !files.completeProject)
           }
           size="lg"

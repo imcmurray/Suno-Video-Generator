@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useState, ReactNode } from "react";
-import { ProjectData, SceneData, OutroConfig, SongInfoConfig } from "../types";
-import { APIProvider } from "./image-api";
+import { ProjectData, SceneData, SceneGroup, OutroConfig, SongInfoConfig } from "../types";
+import { APIProvider, DEFAULT_OPENAI_IMAGE_MODEL, OpenAIImageModel } from "./image-api";
 import { revokeAllBlobURLs } from "./blob-manager";
 
 // Default outro configuration
@@ -28,6 +28,7 @@ export interface ProjectState extends ProjectData {
   sunoStyleFile?: File;
   apiProvider?: APIProvider;
   apiKey?: string;
+  imageModel?: OpenAIImageModel; // OpenAI only; Grok has a single image model
   imageGenerationProgress: {
     total: number;
     completed: number;
@@ -39,6 +40,14 @@ export interface ProjectState extends ProjectData {
 interface ProjectContextType {
   project: ProjectState | null;
   setProject: (project: ProjectState | null) => void;
+  /**
+   * Functional update against the *latest* state.
+   * Use this from async loops - spreading the `project` captured in a closure
+   * silently discards everything that changed while the loop was awaiting.
+   */
+  patchProject: (updater: (prev: ProjectState) => ProjectState) => void;
+  /** Functional update of sceneGroups only (safe inside async loops). */
+  updateSceneGroups: (updater: (groups: SceneGroup[]) => SceneGroup[]) => void;
   updateScene: (sequence: number, updates: Partial<SceneData>) => void;
   updateScenes: (scenes: SceneData[]) => void;
   setApiConfig: (provider: APIProvider, apiKey: string) => void;
@@ -72,67 +81,67 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
     setProjectState(newProject);
   };
 
-  const updateScene = (sequence: number, updates: Partial<SceneData>) => {
-    if (!project) return;
+  const patchProject = (updater: (prev: ProjectState) => ProjectState) => {
+    setProjectState((prev) => (prev ? updater(prev) : prev));
+  };
 
-    const updatedScenes = project.scenes.map((scene) =>
-      scene.sequence === sequence ? { ...scene, ...updates } : scene
+  const updateSceneGroups = (updater: (groups: SceneGroup[]) => SceneGroup[]) => {
+    setProjectState((prev) =>
+      prev ? { ...prev, sceneGroups: updater(prev.sceneGroups || []) } : prev
     );
+  };
 
-    setProjectState({
-      ...project,
-      scenes: updatedScenes,
-    });
+  const updateScene = (sequence: number, updates: Partial<SceneData>) => {
+    setProjectState((prev) =>
+      prev
+        ? {
+            ...prev,
+            scenes: prev.scenes.map((scene) =>
+              scene.sequence === sequence ? { ...scene, ...updates } : scene
+            ),
+          }
+        : prev
+    );
   };
 
   const updateScenes = (scenes: SceneData[]) => {
-    if (!project) return;
-    setProjectState({
-      ...project,
-      scenes,
-    });
+    setProjectState((prev) => (prev ? { ...prev, scenes } : prev));
   };
 
   const setApiConfig = (provider: APIProvider, apiKey: string) => {
-    if (!project) return;
-    setProjectState({
-      ...project,
-      apiProvider: provider,
-      apiKey,
-    });
+    setProjectState((prev) =>
+      prev ? { ...prev, apiProvider: provider, apiKey } : prev
+    );
   };
 
   const updateImageProgress = (progress: Partial<ProjectState["imageGenerationProgress"]>) => {
-    if (!project) return;
-    setProjectState({
-      ...project,
-      imageGenerationProgress: {
-        ...project.imageGenerationProgress,
-        ...progress,
-      },
-    });
+    setProjectState((prev) =>
+      prev
+        ? {
+            ...prev,
+            imageGenerationProgress: { ...prev.imageGenerationProgress, ...progress },
+          }
+        : prev
+    );
   };
 
   const updateOutroConfig = (updates: Partial<OutroConfig>) => {
-    if (!project) return;
-    setProjectState({
-      ...project,
-      outroConfig: {
-        ...(project.outroConfig || DEFAULT_OUTRO_CONFIG),
-        ...updates,
-      },
-    });
+    setProjectState((prev) =>
+      prev
+        ? { ...prev, outroConfig: { ...(prev.outroConfig || DEFAULT_OUTRO_CONFIG), ...updates } }
+        : prev
+    );
   };
 
   const updateSongInfoConfig = (updates: Partial<SongInfoConfig>) => {
-    if (!project) return;
-    setProjectState({
-      ...project,
-      songInfoConfig: {
-        ...(project.songInfoConfig || DEFAULT_SONG_INFO_CONFIG),
-        ...updates,
-      },
-    });
+    setProjectState((prev) =>
+      prev
+        ? {
+            ...prev,
+            songInfoConfig: { ...(prev.songInfoConfig || DEFAULT_SONG_INFO_CONFIG), ...updates },
+          }
+        : prev
+    );
   };
 
   return (
@@ -140,6 +149,8 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
       value={{
         project,
         setProject,
+        patchProject,
+        updateSceneGroups,
         updateScene,
         updateScenes,
         setApiConfig,

@@ -4,12 +4,13 @@ import { Button } from "./ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "./ui/card";
 import { Progress } from "./ui/progress";
 import { useProject } from "../lib/project-context";
-import { generateImage, estimateCost, convertImageToVideo, exportImageToFolder, importVideo } from "../lib/image-api";
+import { generateImage, estimateCost, convertImageToVideo, exportImageToFolder, importVideo, DEFAULT_OPENAI_IMAGE_MODEL } from "../lib/image-api";
 import { SceneData, SceneGroup, MediaVersion } from "../types";
 import { v4 as uuidv4 } from 'uuid';
 import { ImageModal } from "./ImageModal";
 import { createBlobURL, revokeBlobURL, revokeVersionBlobURL } from "../lib/blob-manager";
 import { detectVideoFPS, detectVideoDuration } from "../lib/media-utils";
+import { runWithConcurrency } from "../lib/async-pool";
 import { formatTime } from "../lib/utils";
 
 interface GenerationStatus {
@@ -23,10 +24,13 @@ interface GenerationStatus {
 }
 
 export const ImageGeneration: React.FC<{ onNext: () => void }> = ({ onNext }) => {
-  const { project, updateScene, updateImageProgress, setProject } = useProject();
+  const { project, updateScene, updateImageProgress, setProject, updateSceneGroups } = useProject();
   const [isGenerating, setIsGenerating] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
   const isPausedRef = useRef(false); // Use ref for real-time checking in async loop
+  // How many image requests to keep in flight. 3 is a good default for both
+  // providers; drop to 1 if your account has a low requests-per-minute limit.
+  const [concurrency, setConcurrency] = useState(3);
   const [statuses, setStatuses] = useState<Map<string, GenerationStatus>>(new Map());
 
   // Modal and editing state
@@ -154,35 +158,29 @@ export const ImageGeneration: React.FC<{ onNext: () => void }> = ({ onNext }) =>
       }
     }
 
-    const updatedGroups = project.sceneGroups.map((group) => {
-      if (group.id === groupId) {
-        const newVersion: MediaVersion = {
-          id: uuidv4(),
-          type,
-          path: mediaPath,
-          createdAt: Date.now(),
-          label,
-          fps, // Add detected FPS for videos
-          duration, // Add detected duration for videos
-        };
+    const newVersion: MediaVersion = {
+      id: uuidv4(),
+      type,
+      path: mediaPath,
+      createdAt: Date.now(),
+      label,
+      fps, // Add detected FPS for videos
+      duration, // Add detected duration for videos
+    };
 
-        const existingVersions = group.mediaVersions || [];
-        const updatedVersions = [...existingVersions, newVersion];
-
-        return {
-          ...group,
-          mediaVersions: updatedVersions,
-          activeMediaId: newVersion.id,
-          imagePath: mediaPath, // Update active media path
-        };
-      }
-      return group;
-    });
-
-    setProject({
-      ...project,
-      sceneGroups: updatedGroups,
-    });
+    // Functional update: this runs after an await, so the `project` in scope is stale
+    updateSceneGroups((groups) =>
+      groups.map((group) =>
+        group.id === groupId
+          ? {
+              ...group,
+              mediaVersions: [...(group.mediaVersions || []), newVersion],
+              activeMediaId: newVersion.id,
+              imagePath: mediaPath, // Update active media path
+            }
+          : group
+      )
+    );
   };
 
   // Helper to select a specific media version
@@ -193,31 +191,20 @@ export const ImageGeneration: React.FC<{ onNext: () => void }> = ({ onNext }) =>
     const originalGroup = project.sceneGroups.find(g => g.id === groupId);
     const selectedVersion = originalGroup?.mediaVersions?.find(v => v.id === versionId);
 
-    const updatedGroups = project.sceneGroups.map((group) => {
-      if (group.id === groupId) {
-        if (selectedVersion) {
-          return {
-            ...group,
-            activeMediaId: versionId,
-            imagePath: selectedVersion.path,
-          };
-        }
-      }
-      // Also update reused groups to sync with original's selection
-      if (group.isReusedGroup && group.originalGroupId === groupId && selectedVersion) {
-        return {
-          ...group,
-          activeMediaId: versionId,
-          imagePath: selectedVersion.path,
-        };
-      }
-      return group;
-    });
+    if (!selectedVersion) return;
 
-    setProject({
-      ...project,
-      sceneGroups: updatedGroups,
-    });
+    updateSceneGroups((groups) =>
+      groups.map((group) => {
+        // The group itself, plus any reused group pointing at it, follow the selection
+        const shouldUpdate =
+          group.id === groupId ||
+          (group.isReusedGroup && group.originalGroupId === groupId);
+
+        return shouldUpdate
+          ? { ...group, activeMediaId: versionId, imagePath: selectedVersion.path }
+          : group;
+      })
+    );
   };
 
   const updateGroupImage = (groupId: string, imageUrl: string) => {
@@ -232,44 +219,36 @@ export const ImageGeneration: React.FC<{ onNext: () => void }> = ({ onNext }) =>
       label: 'Original Image',
     };
 
-    const updatedGroups = project.sceneGroups.map((group) => {
-      if (group.id === groupId) {
-        // Update original group with new media
-        return {
-          ...group,
-          imagePath: imageUrl,
-          mediaVersions: [mediaVersion],
-          activeMediaId: mediaVersion.id,
-        };
-      }
-      // Also update reused groups that reference this one
-      if (group.isReusedGroup && group.originalGroupId === groupId) {
-        // Fully sync reused groups with original's media data
-        return {
-          ...group,
-          imagePath: imageUrl,
-          mediaVersions: [mediaVersion],
-          activeMediaId: mediaVersion.id,
-        };
-      }
-      return group;
-    });
-
-    setProject({
-      ...project,
-      sceneGroups: updatedGroups,
-    });
+    // Functional update so concurrent generations don't overwrite each other
+    updateSceneGroups((groups) =>
+      groups.map((group) =>
+        // The group itself, plus any reused group that references it
+        group.id === groupId ||
+        (group.isReusedGroup && group.originalGroupId === groupId)
+          ? {
+              ...group,
+              imagePath: imageUrl,
+              mediaVersions: [mediaVersion],
+              activeMediaId: mediaVersion.id,
+            }
+          : group
+      )
+    );
   };
 
-  const generateImagesSequentially = async () => {
+  const generateAllImages = async () => {
     if (!project || !project.apiProvider || !project.apiKey) return;
+
+    const provider = project.apiProvider;
+    const apiKey = project.apiKey;
+    const model = project.imageModel || DEFAULT_OPENAI_IMAGE_MODEL;
 
     setIsGenerating(true);
     setIsPaused(false);
     isPausedRef.current = false;
 
     if (usingGrouping && project.sceneGroups) {
-      // Generate for groups (skip reused ones)
+      // Generate for groups (skip reused ones - they share the original's media)
       const groupsToGenerate = project.sceneGroups.filter(
         (group) => !group.imagePath && !group.isReusedGroup
       );
@@ -279,127 +258,81 @@ export const ImageGeneration: React.FC<{ onNext: () => void }> = ({ onNext }) =>
       ).length;
       let failed = 0;
 
-      for (const group of groupsToGenerate) {
-        if (isPausedRef.current) break;
+      await runWithConcurrency(groupsToGenerate, concurrency, async (group) => {
+        if (isPausedRef.current) return;
 
         updateStatus(group.id, { status: "generating" });
 
         try {
-          // Get the correct prompt based on user's selection
-          let promptToUse = group.prompt; // default to basic
-          if (group.selectedPromptType === "enhanced" && group.enhancedPrompt) {
-            promptToUse = group.enhancedPrompt;
-          } else if (group.selectedPromptType === "custom" && group.customPrompt) {
-            promptToUse = group.customPrompt;
-          }
-
-          console.log('Using prompt type:', group.selectedPromptType);
-          console.log('Prompt:', promptToUse);
-
           const result = await generateImage({
-            prompt: promptToUse,
-            provider: project.apiProvider,
-            apiKey: project.apiKey,
-            size: "1792x1024",
-            quality: "hd",
+            prompt: getSelectedPrompt(group),
+            provider,
+            apiKey,
+            model,
           });
-
-          console.log('Generate result for group:', group.id, result);
 
           if (result.success && (result.imageData || result.imageUrl)) {
             // Handle both blob URLs (OpenAI) and direct URLs (Grok)
             const imageUrl = result.imageUrl || createBlobURL(result.imageData!, { groupId: group.id });
             updateGroupImage(group.id, imageUrl);
-            updateStatus(group.id, {
-              status: "completed",
-              imageUrl,
-            });
+            updateStatus(group.id, { status: "completed", imageUrl });
 
             completed++;
             updateImageProgress({ completed });
           } else {
-            console.error('Generation failed for group:', group.id, 'Error:', result.error);
             throw new Error(result.error || "Image generation failed");
           }
         } catch (error) {
           const errorMessage = error instanceof Error ? error.message : "Unknown error";
-          console.error('Caught error for group:', group.id, 'Message:', errorMessage);
+          console.error(`Generation failed for group ${group.id}:`, errorMessage);
 
-          updateStatus(group.id, {
-            status: "failed",
-            error: errorMessage,
-          });
+          updateStatus(group.id, { status: "failed", error: errorMessage });
 
           failed++;
-          console.log('Failed count:', failed);
           updateImageProgress({ failed });
         }
-
-        // Rate limiting
-        if (groupsToGenerate.indexOf(group) < groupsToGenerate.length - 1) {
-          await new Promise((resolve) => setTimeout(resolve, 2000));
-        }
-      }
+      });
     } else {
       // Legacy mode: Generate for scenes
-      const scenesToGenerate = project.scenes.filter(
-        (scene) => !scene.imagePath
-      );
+      const scenesToGenerate = project.scenes.filter((scene) => !scene.imagePath);
 
       let completed = project.scenes.filter((s) => s.imagePath).length;
       let failed = 0;
 
-      for (const scene of scenesToGenerate) {
-        if (isPausedRef.current) break;
+      await runWithConcurrency(scenesToGenerate, concurrency, async (scene) => {
+        if (isPausedRef.current) return;
 
-        updateStatus(scene.sequence.toString(), { status: "generating" });
-        updateImageProgress({ current: scene.sequence });
+        const id = scene.sequence.toString();
+        updateStatus(id, { status: "generating" });
 
         try {
           const result = await generateImage({
             prompt: scene.prompt,
-            provider: project.apiProvider,
-            apiKey: project.apiKey,
-            size: "1792x1024",
-            quality: "hd",
+            provider,
+            apiKey,
+            model,
           });
 
-          console.log('Generate result for scene:', scene.sequence, result);
-
           if (result.success && (result.imageData || result.imageUrl)) {
-            // Handle both blob URLs (OpenAI) and direct URLs (Grok)
             const imageUrl = result.imageUrl || createBlobURL(result.imageData!);
             updateScene(scene.sequence, { imagePath: imageUrl });
-            updateStatus(scene.sequence.toString(), {
-              status: "completed",
-              imageUrl,
-            });
+            updateStatus(id, { status: "completed", imageUrl });
 
             completed++;
             updateImageProgress({ completed });
           } else {
-            console.error('Generation failed for scene:', scene.sequence, 'Error:', result.error);
             throw new Error(result.error || "Image generation failed");
           }
         } catch (error) {
           const errorMessage = error instanceof Error ? error.message : "Unknown error";
-          console.error('Caught error for scene:', scene.sequence, 'Message:', errorMessage);
+          console.error(`Generation failed for scene ${scene.sequence}:`, errorMessage);
 
-          updateStatus(scene.sequence.toString(), {
-            status: "failed",
-            error: errorMessage,
-          });
+          updateStatus(id, { status: "failed", error: errorMessage });
 
           failed++;
-          console.log('Failed count:', failed);
           updateImageProgress({ failed });
         }
-
-        // Rate limiting
-        if (scenesToGenerate.indexOf(scene) < scenesToGenerate.length - 1) {
-          await new Promise((resolve) => setTimeout(resolve, 2000));
-        }
-      }
+      });
     }
 
     setIsGenerating(false);
@@ -407,7 +340,7 @@ export const ImageGeneration: React.FC<{ onNext: () => void }> = ({ onNext }) =>
   };
 
   const handleStart = () => {
-    generateImagesSequentially();
+    generateAllImages();
   };
 
   const handlePause = () => {
@@ -427,7 +360,7 @@ export const ImageGeneration: React.FC<{ onNext: () => void }> = ({ onNext }) =>
       updateStatus(status.id, { status: "pending", error: undefined });
     }
 
-    generateImagesSequentially();
+    generateAllImages();
   };
 
   const handleConvertToVideo = async (groupId: string) => {
@@ -707,8 +640,7 @@ export const ImageGeneration: React.FC<{ onNext: () => void }> = ({ onNext }) =>
         prompt: editedPrompt,
         provider: project.apiProvider,
         apiKey: project.apiKey,
-        size: "1792x1024",
-        quality: "hd",
+        model: project.imageModel,
       });
 
       if (result.success && (result.imageData || result.imageUrl)) {
@@ -844,13 +776,13 @@ export const ImageGeneration: React.FC<{ onNext: () => void }> = ({ onNext }) =>
   const estimatedCost = estimateCost(
     remainingToGenerate,
     project.apiProvider || "openai",
-    "hd"
+    project.imageModel
   );
 
   // Calculate savings in grouping mode
   const originalSceneCount = usingGrouping ? project.scenes.length : totalItems;
   const savedImages = originalSceneCount - uniqueItems;
-  const savedCost = savedImages * 0.08; // Assuming $0.08 per image
+  const savedCost = estimateCost(savedImages, project.apiProvider || "openai", project.imageModel);
 
   // Helper function to get the prompt that should be displayed/used based on user's selection
   const getSelectedPrompt = (group: SceneGroup): string => {
@@ -920,12 +852,28 @@ export const ImageGeneration: React.FC<{ onNext: () => void }> = ({ onNext }) =>
           </div>
 
           {/* Control Buttons */}
-          <div className="flex gap-2">
+          <div className="flex gap-2 items-center flex-wrap">
             {!isGenerating && completedCount < uniqueItems && (
               <Button onClick={handleStart} size="lg">
                 <Play className="w-4 h-4 mr-2" />
                 {completedCount > 0 ? "Resume Generation" : "Start Generation"}
               </Button>
+            )}
+
+            {!isGenerating && (
+              <label className="flex items-center gap-2 text-sm text-muted-foreground">
+                Parallel requests
+                <select
+                  className="h-9 rounded-md border border-input bg-background px-2 text-sm"
+                  value={concurrency}
+                  onChange={(e) => setConcurrency(Number(e.target.value))}
+                  title="Lower this if your API account hits rate limits"
+                >
+                  {[1, 2, 3, 4, 5].map((n) => (
+                    <option key={n} value={n}>{n}</option>
+                  ))}
+                </select>
+              </label>
             )}
 
             {isGenerating && (
