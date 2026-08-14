@@ -9,29 +9,26 @@ import { DisplayConfigEditor } from "./components/DisplayConfigEditor";
 import { IntroOutroEditor } from "./components/IntroOutroEditor";
 import { VideoPreview } from "./components/VideoPreview";
 import { ThemeToggle } from "./components/ThemeToggle";
+import { AutosaveIndicator } from "./components/AutosaveIndicator";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "./components/ui/tabs";
+import { AppStep } from "./types";
+import { saveCurrentStep } from "./lib/project-db";
 import "./styles/globals.css";
-
-type AppStep = "setup" | "grouping" | "edit" | "generate" | "configure" | "overlays" | "preview";
 
 const App: React.FC = () => {
   const [currentStep, setCurrentStep] = useState<AppStep>("setup");
 
-  const getStepNumber = (step: AppStep): number => {
-    const steps: AppStep[] = ["setup", "grouping", "edit", "generate", "configure", "overlays", "preview"];
-    return steps.indexOf(step) + 1;
-  };
-
-  // Log step changes
+  // Remember where the user was so a reload can resume in place
   React.useEffect(() => {
-    console.log(`[App] 📍 Current Step: ${currentStep} (${getStepNumber(currentStep)}/7)`);
+    if (currentStep !== "setup") {
+      saveCurrentStep(currentStep);
+    }
   }, [currentStep]);
 
   const renderStep = () => {
-    console.log('[App] 🔄 Rendering step:', currentStep);
     switch (currentStep) {
       case "setup":
-        return <ProjectSetup onComplete={() => setCurrentStep("grouping")} />;
+        return <ProjectSetup onComplete={(step) => setCurrentStep(step ?? "grouping")} />;
       case "grouping":
         return (
           <SceneGroupingEditor
@@ -64,7 +61,10 @@ const App: React.FC = () => {
               <div className="flex items-center gap-2">
                 <span className="text-lg font-semibold">Suno Video Generator</span>
               </div>
-              <ThemeToggle />
+              <div className="flex items-center gap-4">
+                <AutosaveIndicator />
+                <ThemeToggle />
+              </div>
             </div>
           </header>
 

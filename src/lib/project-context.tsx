@@ -1,7 +1,20 @@
-import React, { createContext, useContext, useState, ReactNode } from "react";
+import React, { createContext, useContext, useEffect, useRef, useState, ReactNode } from "react";
 import { ProjectData, SceneData, SceneGroup, OutroConfig, SongInfoConfig } from "../types";
 import { APIProvider, DEFAULT_OPENAI_IMAGE_MODEL, OpenAIImageModel } from "./image-api";
 import { revokeAllBlobURLs } from "./blob-manager";
+import { clearSavedProject, isStorageAvailable, saveProjectToDB } from "./project-db";
+
+/** How long to wait after the last change before writing to IndexedDB. */
+const AUTOSAVE_DEBOUNCE_MS = 1500;
+
+export type AutosaveStatus = "idle" | "pending" | "saving" | "saved" | "error";
+
+export interface AutosaveState {
+  status: AutosaveStatus;
+  /** Timestamp of the last successful save */
+  savedAt?: number;
+  error?: string;
+}
 
 // Default outro configuration
 export const DEFAULT_OUTRO_CONFIG: OutroConfig = {
@@ -54,12 +67,56 @@ interface ProjectContextType {
   updateImageProgress: (progress: Partial<ProjectState["imageGenerationProgress"]>) => void;
   updateOutroConfig: (updates: Partial<OutroConfig>) => void;
   updateSongInfoConfig: (updates: Partial<SongInfoConfig>) => void;
+  /** Autosave progress, for the header indicator */
+  autosave: AutosaveState;
+  /** Drop the autosaved copy (used when starting a fresh project) */
+  discardSavedProject: () => Promise<void>;
 }
 
 const ProjectContext = createContext<ProjectContextType | undefined>(undefined);
 
 export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
   const [project, setProjectState] = useState<ProjectState | null>(null);
+  const [autosave, setAutosave] = useState<AutosaveState>({ status: "idle" });
+
+  // Autosave to IndexedDB so a refresh (or a crash) doesn't lose the project.
+  // Debounced: image generation updates state once per image, and each save
+  // only writes media it hasn't stored yet.
+  const saveGeneration = useRef(0);
+  useEffect(() => {
+    if (!project || !isStorageAvailable()) return;
+
+    setAutosave((prev) => ({ ...prev, status: "pending" }));
+    const generation = ++saveGeneration.current;
+
+    const timer = window.setTimeout(async () => {
+      setAutosave((prev) => ({ ...prev, status: "saving" }));
+      try {
+        const summary = await saveProjectToDB(project);
+        // A newer change landed while we were writing - it owns the status
+        if (generation !== saveGeneration.current) return;
+        setAutosave({ status: "saved", savedAt: summary.savedAt });
+      } catch (error) {
+        if (generation !== saveGeneration.current) return;
+        const message = error instanceof Error ? error.message : String(error);
+        console.error("[Autosave] Failed to save project:", error);
+        setAutosave({
+          status: "error",
+          error: message.includes("Quota")
+            ? "Browser storage is full - export the project to keep it safe"
+            : message,
+        });
+      }
+    }, AUTOSAVE_DEBOUNCE_MS);
+
+    return () => window.clearTimeout(timer);
+  }, [project]);
+
+  const discardSavedProject = async () => {
+    saveGeneration.current++; // cancel any in-flight save's status update
+    await clearSavedProject();
+    setAutosave({ status: "idle" });
+  };
 
   const setProject = (newProject: ProjectState | null) => {
     // Detect if we're switching to a completely different project
@@ -157,6 +214,8 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
         updateImageProgress,
         updateOutroConfig,
         updateSongInfoConfig,
+        autosave,
+        discardSavedProject,
       }}
     >
       {children}

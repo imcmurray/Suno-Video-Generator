@@ -4,6 +4,8 @@ Transform your Suno AI-generated songs into professional HD music videos with AI
 
 ## ✨ Features
 
+- **💾 Autosave & Resume** - The project (including generated images and videos) is saved to IndexedDB as you work, so a refresh or a crash doesn't lose it
+
 - **🎨 Interactive UI** - Beautiful web interface with Shadcn/ui components
 - **👀 Real-time Preview** - See your video in the Remotion Player before rendering
 - **✏️ Prompt Editor** - Edit AI image prompts for each scene interactively
@@ -65,6 +67,9 @@ Configure AI settings:
 
 Picking the SRT immediately shows line count, song length, scene count and a
 real cost estimate before you spend anything.
+
+If you were working on something earlier, a **Resume your last project** card
+appears at the top of this screen - see Autosave below.
 
 ### 2. Scene Grouping
 
@@ -284,6 +289,33 @@ Save and restore entire projects for later editing:
 - **Chronological Ordering** - Scene groups maintain correct time-based order
 - **Cross-Session Support** - Import projects in new browser sessions
 - **Versioned Manifest** - Future-proof export format
+
+## 💾 Autosave & Resume
+
+Everything used to live in memory, so a browser refresh lost the whole project.
+The app now writes to IndexedDB about a second after each change:
+
+- Project structure, scene groups, prompts, display settings and overlay config
+- Generated images and videos (the actual bytes, not the blob URLs, which die
+  with the page) plus the audio, SRT and style files you uploaded
+- Which step you were on, so Resume drops you back where you left off
+
+Reload the page and the setup screen offers **Resume your last project** with a
+summary of what was saved, or **Discard** to start clean. A "Saved 14:32"
+indicator in the header shows the state of the last write.
+
+Two notes:
+
+- **Your API key is never written to storage.** It stays in memory for the
+  session. After resuming, re-enter it in Step 1 if you want to generate more.
+- Media is stored once and reused across scenes that share it, and only new
+  media is written on each save - autosaving during a generation run costs one
+  small record, not a rewrite of every image. If the browser reports its
+  storage quota is full, the header shows a warning; export the project to keep
+  it safe.
+
+This is a convenience layer, not a backup - **Export Complete Project** on the
+final step is still the way to move work between machines or keep it long-term.
 
 ## 📊 Cost Estimation
 

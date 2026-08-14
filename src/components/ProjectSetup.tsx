@@ -1,5 +1,5 @@
-import React, { useState } from "react";
-import { Upload, FileAudio, FileText, Sparkles, FileJson, FileArchive } from "lucide-react";
+import React, { useEffect, useState } from "react";
+import { Upload, FileAudio, FileText, Sparkles, FileJson, FileArchive, History, Trash2 } from "lucide-react";
 import { Button } from "./ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "./ui/card";
 import { Input } from "./ui/input";
@@ -17,9 +17,25 @@ import {
   DEFAULT_OPENAI_IMAGE_MODEL,
 } from "../lib/image-api";
 import { loadProject, importCompleteProject } from "../lib/project-storage";
+import {
+  getSavedProjectSummary,
+  getSavedStep,
+  loadProjectFromDB,
+  ProjectSummary,
+} from "../lib/project-db";
+import { AppStep } from "../types";
 
-export const ProjectSetup: React.FC<{ onComplete: () => void }> = ({ onComplete }) => {
-  const { setProject, setApiConfig } = useProject();
+const formatSavedAt = (timestamp: number): string => {
+  const minutesAgo = Math.round((Date.now() - timestamp) / 60000);
+  if (minutesAgo < 1) return "just now";
+  if (minutesAgo < 60) return `${minutesAgo} minute${minutesAgo === 1 ? "" : "s"} ago`;
+  return new Date(timestamp).toLocaleString();
+};
+
+export const ProjectSetup: React.FC<{ onComplete: (step?: AppStep) => void }> = ({
+  onComplete,
+}) => {
+  const { setProject, setApiConfig, discardSavedProject } = useProject();
   const [mode, setMode] = useState<"create" | "import" | "import-complete">("create");
   const [files, setFiles] = useState<{
     srt?: File;
@@ -35,6 +51,9 @@ export const ProjectSetup: React.FC<{ onComplete: () => void }> = ({ onComplete 
   const [loading, setLoading] = useState(false);
   const [loadingStatus, setLoadingStatus] = useState<string>("");
   const [error, setError] = useState<string | null>(null);
+  // Autosaved session from a previous visit, if there is one
+  const [savedSummary, setSavedSummary] = useState<ProjectSummary | null>(null);
+  const [restoring, setRestoring] = useState(false);
   // Parsed straight from the chosen SRT so the cost shown is the real one
   const [srtPreview, setSrtPreview] = useState<{
     lines: number;
@@ -80,6 +99,44 @@ export const ProjectSetup: React.FC<{ onComplete: () => void }> = ({ onComplete 
       setSrtPreview(null);
       setError(err instanceof Error ? `Could not read SRT: ${err.message}` : "Could not read SRT");
     }
+  };
+
+  useEffect(() => {
+    getSavedProjectSummary().then(setSavedSummary);
+  }, []);
+
+  const handleResume = async () => {
+    setRestoring(true);
+    setError(null);
+
+    try {
+      const [restored, step] = await Promise.all([loadProjectFromDB(), getSavedStep()]);
+
+      if (!restored) {
+        setError("The saved project could not be read - it may have been cleared.");
+        setSavedSummary(null);
+        return;
+      }
+
+      // The API key is never stored; carry over whatever is typed here
+      setProject({
+        ...restored,
+        apiProvider: restored.apiProvider || apiProvider,
+        imageModel: restored.imageModel || imageModel,
+        apiKey: apiKey || undefined,
+      });
+
+      onComplete(step ?? "grouping");
+    } catch (err) {
+      setError(err instanceof Error ? `Could not resume: ${err.message}` : "Could not resume");
+    } finally {
+      setRestoring(false);
+    }
+  };
+
+  const handleDiscardSaved = async () => {
+    await discardSavedProject();
+    setSavedSummary(null);
   };
 
   const handleCreateProject = async () => {
@@ -328,6 +385,37 @@ export const ProjectSetup: React.FC<{ onComplete: () => void }> = ({ onComplete 
       </div>
 
       <div className="grid gap-6">
+        {/* Autosaved session from a previous visit */}
+        {savedSummary && (
+          <Card className="border-primary/50 bg-primary/5">
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2">
+                <History className="w-5 h-5" />
+                Resume your last project
+              </CardTitle>
+              <CardDescription>
+                {savedSummary.songTitle || savedSummary.srtFile} · {savedSummary.groupCount} scenes ·{" "}
+                {savedSummary.mediaCount} media file{savedSummary.mediaCount === 1 ? "" : "s"} ·
+                autosaved {formatSavedAt(savedSummary.savedAt)}
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="flex flex-wrap items-center gap-3">
+              <Button onClick={handleResume} disabled={restoring}>
+                <History className="w-4 h-4 mr-2" />
+                {restoring ? "Restoring..." : "Resume"}
+              </Button>
+              <Button variant="outline" onClick={handleDiscardSaved} disabled={restoring}>
+                <Trash2 className="w-4 h-4 mr-2" />
+                Discard
+              </Button>
+              <p className="text-xs text-muted-foreground">
+                Everything is restored except your API key - enter it below first if you plan to
+                generate more images.
+              </p>
+            </CardContent>
+          </Card>
+        )}
+
         {/* Mode Selection */}
         <Card>
           <CardContent className="pt-6">

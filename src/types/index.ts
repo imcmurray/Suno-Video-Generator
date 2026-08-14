@@ -1,3 +1,13 @@
+// Steps in the web app workflow (also persisted so a reload can resume in place)
+export type AppStep =
+  | "setup"
+  | "grouping"
+  | "edit"
+  | "generate"
+  | "configure"
+  | "overlays"
+  | "preview";
+
 // Individual lyric line from SRT file
 export interface LyricLine {
   id: string; // unique identifier

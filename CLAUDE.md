@@ -489,6 +489,18 @@ extra fields survive.
 directories and limits. `renderer.ts` writes into `OUTPUTS_DIR`, and the download
 route's path-traversal guard checks against that same constant - they must not drift.
 
+### Autosave persistence rules (`src/lib/project-db.ts`)
+Blob URLs cannot be persisted - the module swaps them for `idb:<key>` markers
+and rehydrates them through `blob-manager` on load, so restored media stays
+tracked. Three rules matter when touching it:
+- **Never store the API key.** The UI promises it is memory-only.
+- **Fetch blobs before opening the transaction.** An IndexedDB transaction
+  closes the moment it yields to the microtask queue, so awaiting a `fetch`
+  inside one aborts it.
+- **Reserve a media key synchronously before awaiting.** Groups are serialized
+  concurrently; a reservation made after the fetch lets two groups each store
+  their own copy of the same shared blob.
+
 ### No per-frame logging in `src/remotion/**`
 Components there run once per rendered frame (thousands of times per video).
 `console.log` in a composition slows renders and floods the render log.
