@@ -1,3 +1,13 @@
+// Steps in the web app workflow (also persisted so a reload can resume in place)
+export type AppStep =
+  | "setup"
+  | "grouping"
+  | "edit"
+  | "generate"
+  | "configure"
+  | "overlays"
+  | "preview";
+
 // Individual lyric line from SRT file
 export interface LyricLine {
   id: string; // unique identifier
@@ -87,16 +97,17 @@ export interface ProjectData {
   songInfoConfig?: SongInfoConfig; // Song info overlay configuration
 }
 
-export interface VideoCompositionProps {
+// Type alias (not interface) so it satisfies Remotion's Record<string, unknown> props constraint
+export type VideoCompositionProps = {
   scenes: SceneData[];
-  audioPath: string;
+  audioPath: string | null;
   sceneGroups?: SceneGroup[]; // New: use groups if available
   lyricLines?: LyricLine[]; // New: needed to display lyrics within groups
   useGrouping?: boolean; // Flag to use new grouping system
   outroConfig?: OutroConfig; // Outro/credits configuration
   songInfoConfig?: SongInfoConfig; // Song info overlay configuration
   sunoStyleText?: string; // Fallback style text from metadata
-}
+};
 
 export interface SceneProps {
   scene: SceneData;
@@ -109,6 +120,11 @@ export interface SceneGroupProps {
   lyricLines: LyricLine[]; // Lines that belong to this group
   startFrame: number;
   durationInFrames: number;
+  /**
+   * Resolved by the composition, which can see the group a reused scene copies
+   * from. Rendering a video in an <Img> fails to decode and kills the render.
+   */
+  mediaType?: 'image' | 'video';
 }
 
 // Outro/credits configuration
@@ -125,6 +141,7 @@ export interface OutroConfig {
 export interface OutroMediaItem {
   path: string;
   type: 'image' | 'video';
+  duration?: number; // Source clip length in seconds (used to loop videos correctly)
 }
 
 export interface OutroProps {

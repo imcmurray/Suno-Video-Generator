@@ -49,7 +49,7 @@ const isValidMediaPath = (path: string | undefined): boolean => {
 };
 
 export const DisplayConfigEditor: React.FC = () => {
-  const { project, setProject } = useProject();
+  const { project, updateSceneGroups } = useProject();
   const [detectionStatus, setDetectionStatus] = useState<Map<string, MediaOrientation>>(new Map());
   const [isDetecting, setIsDetecting] = useState(false);
   const hasRunDetection = useRef(false);
@@ -143,7 +143,22 @@ export const DisplayConfigEditor: React.FC = () => {
     setDetectionStatus(newDetectionStatus);
 
     if (hasChanges) {
-      setProject({ ...project, sceneGroups: updatedGroups });
+      // Functional: the loop awaited between groups, so `project` is stale.
+      // Only the auto-suggested display modes are applied - anything else that
+      // changed while detection ran is left alone.
+      const suggestedModes = new Map(
+        updatedGroups
+          .filter((group, index) => group.displayMode !== project.sceneGroups?.[index]?.displayMode)
+          .map((group) => [group.id, group.displayMode])
+      );
+
+      updateSceneGroups((groups) =>
+        groups.map((group) =>
+          suggestedModes.has(group.id)
+            ? { ...group, displayMode: suggestedModes.get(group.id) }
+            : group
+        )
+      );
     }
 
     if (successCount > 0) {
@@ -153,59 +168,28 @@ export const DisplayConfigEditor: React.FC = () => {
     setIsDetecting(false);
   };
 
-  // Clean up stale blob URLs from state on mount
+  // Report media whose blob URL is no longer readable.
+  //
+  // This used to *erase* those paths from state, which turned a temporarily
+  // unreadable URL into permanent loss - and once the reference was gone the
+  // autosave collected the stored bytes too. Now it only reports, so a reload
+  // + Resume can restore the media from IndexedDB.
+  const staleMediaCount = useMemo(() => {
+    if (!project?.sceneGroups) return 0;
+
+    return project.sceneGroups.filter(
+      (g) => g.imagePath?.startsWith("blob:") && !isValidBlobURL(g.imagePath)
+    ).length;
+  }, [project?.sceneGroups]);
+
   useEffect(() => {
-    console.log('[DisplayConfigEditor] 🧹 Cleanup Effect Running');
-
-    if (!project?.sceneGroups) {
-      console.log('[DisplayConfigEditor] No project or sceneGroups, skipping cleanup');
-      return;
+    if (staleMediaCount > 0) {
+      console.warn(
+        `[DisplayConfigEditor] ${staleMediaCount} scene(s) reference media that is no longer in memory. ` +
+          "Reload and choose Resume to restore it from the autosave."
+      );
     }
-
-    console.log('[DisplayConfigEditor] Checking', project.sceneGroups.length, 'groups for stale URLs');
-
-    // Log all groups with imagePath
-    const groupsWithMedia = project.sceneGroups.filter(g => g.imagePath);
-    console.log('[DisplayConfigEditor] Groups with imagePath:', groupsWithMedia.length);
-    groupsWithMedia.forEach((g, idx) => {
-      const isBlob = g.imagePath?.startsWith('blob:');
-      const isValid = isBlob ? isValidBlobURL(g.imagePath!) : true;
-      const mediaType = g.mediaVersions?.find(v => v.id === g.activeMediaId)?.type || 'unknown';
-      console.log(`  Group ${idx}: ${g.imagePath?.substring(0, 30)}... | Blob: ${isBlob} | Valid: ${isValid} | DisplayMode: ${g.displayMode || 'cover'} | MediaType: ${mediaType}`);
-    });
-
-    // Check if any groups have invalid blob URLs
-    const hasStaleUrls = project.sceneGroups.some(g =>
-      (g.imagePath?.startsWith('blob:') && !isValidBlobURL(g.imagePath)) ||
-      g.mediaVersions?.some(v => v.path.startsWith('blob:') && !isValidBlobURL(v.path))
-    );
-
-    console.log('[DisplayConfigEditor] Has stale URLs:', hasStaleUrls);
-
-    if (hasStaleUrls) {
-      console.log('[DisplayConfigEditor] ⚠️ Cleaning up stale blob URLs from state');
-
-      const cleanedGroups = project.sceneGroups.map(g => ({
-        ...g,
-        // Clear imagePath if it's an invalid blob URL
-        imagePath: g.imagePath?.startsWith('blob:') && !isValidBlobURL(g.imagePath)
-          ? undefined
-          : g.imagePath,
-        // Clear paths in mediaVersions if they're invalid blob URLs
-        mediaVersions: g.mediaVersions?.map(v => ({
-          ...v,
-          path: v.path.startsWith('blob:') && !isValidBlobURL(v.path)
-            ? ''
-            : v.path
-        }))
-      }));
-
-      setProject({ ...project, sceneGroups: cleanedGroups });
-      console.log('[DisplayConfigEditor] ✅ Cleanup complete');
-    } else {
-      console.log('[DisplayConfigEditor] ✅ No stale URLs found, state is clean');
-    }
-  }, []); // Run once on mount
+  }, [staleMediaCount]);
 
   // Auto-detect media orientations on mount (with guard against React StrictMode double-run)
   useEffect(() => {
@@ -300,41 +284,33 @@ export const DisplayConfigEditor: React.FC = () => {
       newMode: displayMode
     });
 
-    const updatedGroups = project.sceneGroups.map((g) =>
-      g.id === groupId ? { ...g, displayMode } : g
+    updateSceneGroups((groups) =>
+      groups.map((g) => (g.id === groupId ? { ...g, displayMode } : g))
     );
-
-    setProject({ ...project, sceneGroups: updatedGroups });
   };
 
   const handleKenBurnsPresetChange = (groupId: string, kenBurnsPreset: string) => {
     if (!project.sceneGroups) return;
 
-    const updatedGroups = project.sceneGroups.map((g) =>
-      g.id === groupId ? { ...g, kenBurnsPreset: kenBurnsPreset as any } : g
+    updateSceneGroups((groups) =>
+      groups.map((g) => (g.id === groupId ? { ...g, kenBurnsPreset: kenBurnsPreset as any } : g))
     );
-
-    setProject({ ...project, sceneGroups: updatedGroups });
   };
 
   const handleCoverVerticalPositionChange = (groupId: string, position: number) => {
     if (!project.sceneGroups) return;
 
-    const updatedGroups = project.sceneGroups.map((g) =>
-      g.id === groupId ? { ...g, coverVerticalPosition: position } : g
+    updateSceneGroups((groups) =>
+      groups.map((g) => (g.id === groupId ? { ...g, coverVerticalPosition: position } : g))
     );
-
-    setProject({ ...project, sceneGroups: updatedGroups });
   };
 
   const handleVideoStartOffsetChange = (groupId: string, offset: number) => {
     if (!project.sceneGroups) return;
 
-    const updatedGroups = project.sceneGroups.map((g) =>
-      g.id === groupId ? { ...g, videoStartOffset: offset } : g
+    updateSceneGroups((groups) =>
+      groups.map((g) => (g.id === groupId ? { ...g, videoStartOffset: offset } : g))
     );
-
-    setProject({ ...project, sceneGroups: updatedGroups });
 
     // Update the video thumbnail to show the new start point
     const videoElements = document.querySelectorAll(`video[data-group-id="${groupId}"]`);
@@ -346,24 +322,19 @@ export const DisplayConfigEditor: React.FC = () => {
   const applyToAll = (displayMode: 'cover' | 'contain-blur') => {
     if (!project.sceneGroups) return;
 
-    const updatedGroups = project.sceneGroups.map((g) => ({
-      ...g,
-      displayMode,
-    }));
-
-    setProject({ ...project, sceneGroups: updatedGroups });
+    updateSceneGroups((groups) => groups.map((g) => ({ ...g, displayMode })));
   };
 
   const resetToDefaults = () => {
     if (!project.sceneGroups) return;
 
-    const updatedGroups = project.sceneGroups.map((g) => ({
-      ...g,
-      displayMode: 'cover' as const,
-      kenBurnsPreset: 'zoom-in' as const,
-    }));
-
-    setProject({ ...project, sceneGroups: updatedGroups });
+    updateSceneGroups((groups) =>
+      groups.map((g) => ({
+        ...g,
+        displayMode: 'cover' as const,
+        kenBurnsPreset: 'zoom-in' as const,
+      }))
+    );
   };
 
   return (
@@ -374,6 +345,22 @@ export const DisplayConfigEditor: React.FC = () => {
           Customize how each scene's media is displayed and animated
         </p>
       </div>
+
+      {/* Media that can no longer be read from memory */}
+      {staleMediaCount > 0 && (
+        <Card className="mb-6 border-amber-500/50 bg-amber-500/5">
+          <CardContent className="py-4 text-sm">
+            <p className="font-medium text-amber-700">
+              {staleMediaCount} scene{staleMediaCount === 1 ? "" : "s"} reference media that is no
+              longer in memory
+            </p>
+            <p className="text-muted-foreground mt-1">
+              Reload the page and choose <strong>Resume</strong> on the setup screen to restore it
+              from the autosave, or regenerate/re-import those scenes.
+            </p>
+          </CardContent>
+        </Card>
+      )}
 
       {/* Bulk Operations Toolbar */}
       <Card className="mb-6">

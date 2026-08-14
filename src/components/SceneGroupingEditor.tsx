@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   Wand2,
   Plus,
@@ -53,7 +53,7 @@ export const SceneGroupingEditor: React.FC<SceneGroupingEditorProps> = ({
   onNext,
   onBack,
 }) => {
-  const { project, setProject } = useProject();
+  const { project, patchProject } = useProject();
   const [lyricLines, setLyricLines] = useState<LyricLine[]>([]);
   const [sceneGroups, setSceneGroups] = useState<SceneGroup[]>([]);
   const [selectedLines, setSelectedLines] = useState<Set<string>>(new Set());
@@ -223,12 +223,12 @@ export const SceneGroupingEditor: React.FC<SceneGroupingEditorProps> = ({
     const allGroups = [...sceneGroups, ...gapGroups].sort((a, b) => a.start - b.start);
 
     // Save grouping data to project
-    setProject({
-      ...project,
+    patchProject((prev) => ({
+      ...prev,
       lyricLines,
       sceneGroups: allGroups,
       useGrouping: true,
-    });
+    }));
 
     onNext();
   };
@@ -247,17 +247,22 @@ export const SceneGroupingEditor: React.FC<SceneGroupingEditorProps> = ({
   // First: Filter ungrouped lines
   const ungroupedLines = lyricLines.filter((line) => !line.assignedGroupId);
 
-  // Second: Detect timeline gaps and create gap groups
-  const gaps = detectTimelineGaps(lyricLines, sceneGroups);
-  const gapGroups =
-    gaps.length > 0 && project
-      ? createGapGroups(
-          gaps,
-          project.metadata.extractedStyleElements,
-          project.metadata.baseStyle,
-          { count: sceneGroups.length + 1 }
-        )
-      : [];
+  // Second: Detect timeline gaps and create gap groups.
+  // Memoized because createGapGroups mints fresh UUIDs - recomputing on every
+  // render would change every gap group's id (and remount its row).
+  const gapGroups = useMemo(() => {
+    if (!project) return [];
+
+    const gaps = detectTimelineGaps(lyricLines, sceneGroups);
+    if (gaps.length === 0) return [];
+
+    return createGapGroups(
+      gaps,
+      project.metadata.extractedStyleElements,
+      project.metadata.baseStyle,
+      { count: sceneGroups.length + 1 }
+    );
+  }, [lyricLines, sceneGroups, project?.metadata]);
 
   // Third: Calculate stats including gap groups
   const allGroupsForStats = [...sceneGroups, ...gapGroups];

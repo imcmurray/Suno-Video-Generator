@@ -35,7 +35,6 @@ interface GridItemProps {
   cellLeft: number;
   cellTop: number;
   fps: number;
-  videoLoopDuration: number;
   itemDuration: number;
 }
 
@@ -45,7 +44,6 @@ const GridItem: React.FC<GridItemProps> = ({
   cellLeft,
   cellTop,
   fps,
-  videoLoopDuration,
   itemDuration,
 }) => {
   const frame = useCurrentFrame(); // Local frame within this Sequence (starts at 0)
@@ -76,7 +74,8 @@ const GridItem: React.FC<GridItemProps> = ({
       }}
     >
       {item.type === 'video' ? (
-        <Loop durationInFrames={videoLoopDuration}>
+        // Loop on the clip's real length; Grok clips default to 6s
+        <Loop durationInFrames={Math.max(1, Math.round((item.duration || 6) * fps))}>
           <OffthreadVideo
             src={item.path}
             muted
@@ -164,13 +163,13 @@ export const Outro: React.FC<OutroProps> = ({
     const diagonalIndex = row + col; // Top-left (0,0) = 0, bottom-right = max
     const maxDiagonal = (rows - 1) + (cols - 1);
 
+    // A single-cell grid has no diagonal to ripple across (avoids 0/0 = NaN)
+    if (maxDiagonal <= 0) return Math.floor(rippleStartFrame);
+
     // Calculate when this item should start appearing
     const rippleDuration = rippleEndFrame - rippleStartFrame;
     return Math.floor(rippleStartFrame + (diagonalIndex / maxDiagonal) * rippleDuration * 0.8);
   };
-
-  // Video loop duration (6 seconds at 30fps = 180 frames)
-  const videoLoopDuration = 180;
 
   // Branding opacity
   const brandingOpacity = interpolate(
@@ -231,7 +230,6 @@ export const Outro: React.FC<OutroProps> = ({
               cellLeft={cellLeft}
               cellTop={cellTop}
               fps={fps}
-              videoLoopDuration={videoLoopDuration}
               itemDuration={itemDuration}
             />
           </Sequence>

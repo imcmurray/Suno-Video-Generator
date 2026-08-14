@@ -5,12 +5,52 @@
 
 export type APIProvider = "openai" | "grok";
 
+/** OpenAI image models this app can drive. */
+export type OpenAIImageModel = "dall-e-3" | "gpt-image-1";
+
+/**
+ * Per-model settings.
+ *
+ * `costPerImage` is an approximate list price used only for the on-screen
+ * estimate - check current OpenAI/xAI pricing before trusting it for a budget.
+ */
+export const OPENAI_IMAGE_MODELS: Record<
+  OpenAIImageModel,
+  {
+    label: string;
+    description: string;
+    /** 16:9-ish size this model actually supports */
+    landscapeSize: string;
+    quality: string;
+    costPerImage: number;
+  }
+> = {
+  "dall-e-3": {
+    label: "DALL-E 3 (HD)",
+    description: "Widely available, native 1792x1024 16:9",
+    landscapeSize: "1792x1024",
+    quality: "hd",
+    costPerImage: 0.08,
+  },
+  "gpt-image-1": {
+    label: "GPT Image 1 (high)",
+    description: "Better prompt adherence; requires a verified OpenAI org",
+    landscapeSize: "1536x1024",
+    quality: "high",
+    costPerImage: 0.17,
+  },
+};
+
+export const DEFAULT_OPENAI_IMAGE_MODEL: OpenAIImageModel = "dall-e-3";
+
 export interface ImageGenerationOptions {
   prompt: string;
   provider: APIProvider;
   apiKey: string;
-  size?: "1792x1024" | "1024x1792" | "1024x1024";
-  quality?: "standard" | "hd";
+  /** OpenAI only; ignored by Grok */
+  model?: OpenAIImageModel;
+  size?: string;
+  quality?: string;
 }
 
 export interface ImageGenerationResult {
@@ -39,22 +79,21 @@ export interface VideoGenerationResult {
 export async function generateWithOpenAI(
   prompt: string,
   apiKey: string,
-  size: string = "1792x1024",
-  quality?: "standard" | "hd"
+  model: OpenAIImageModel = DEFAULT_OPENAI_IMAGE_MODEL,
+  size?: string,
+  quality?: string
 ): Promise<ImageGenerationResult> {
   const url = "https://api.openai.com/v1/images/generations";
+  const modelConfig = OPENAI_IMAGE_MODELS[model] ?? OPENAI_IMAGE_MODELS[DEFAULT_OPENAI_IMAGE_MODEL];
 
   const payload: any = {
-    model: "dall-e-3",
+    model,
     prompt,
-    size,
+    // Each model supports a different set of sizes - fall back to its own 16:9
+    size: size || modelConfig.landscapeSize,
+    quality: quality || modelConfig.quality,
     n: 1,
   };
-
-  // Only include quality if specified
-  if (quality) {
-    payload.quality = quality;
-  }
 
   try {
     const response = await fetch(url, {
@@ -93,10 +132,22 @@ export async function generateWithOpenAI(
     }
 
     const result = await response.json();
-    const imageUrl = result.data[0].url;
+    const image = result.data?.[0];
+
+    // gpt-image-1 always returns base64; dall-e-3 returns a short-lived URL
+    if (image?.b64_json) {
+      return {
+        success: true,
+        imageData: base64ToBlob(image.b64_json, `image/${result.output_format || "png"}`),
+      };
+    }
+
+    if (!image?.url) {
+      throw new Error("API returned no image data");
+    }
 
     // Download the image
-    const imageResponse = await fetch(imageUrl);
+    const imageResponse = await fetch(image.url);
     if (!imageResponse.ok) {
       throw new Error("Failed to download generated image");
     }
@@ -445,13 +496,11 @@ export async function enhanceAllPromptsWithTheme(
 export async function generateImage(
   options: ImageGenerationOptions
 ): Promise<ImageGenerationResult> {
-  const { prompt, provider, apiKey, size = "1792x1024", quality } = options;
-
-  console.log('Generating image with prompt:', prompt);
+  const { prompt, provider, apiKey, model, size, quality } = options;
 
   switch (provider) {
     case "openai":
-      return generateWithOpenAI(prompt, apiKey, size, quality);
+      return generateWithOpenAI(prompt, apiKey, model, size, quality);
     case "grok":
       return generateWithGrok(prompt, apiKey);
     default:
@@ -536,6 +585,18 @@ export async function convertImageToVideo(
       error: error instanceof Error ? error.message : String(error),
     };
   }
+}
+
+/**
+ * Convert a base64 payload (as returned by gpt-image-1) into a Blob
+ */
+function base64ToBlob(base64: string, mimeType: string): Blob {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: mimeType });
 }
 
 /**
@@ -662,20 +723,16 @@ export async function generateVariations(
 export function estimateCost(
   sceneCount: number,
   provider: APIProvider,
-  quality: "standard" | "hd" = "hd"
+  model: OpenAIImageModel = DEFAULT_OPENAI_IMAGE_MODEL
 ): number {
-  const costs = {
-    openai: {
-      standard: 0.04,
-      hd: 0.08,
-    },
-    grok: {
-      standard: 0.07, // Grok flat rate per image
-      hd: 0.07, // Grok doesn't support quality tiers
-    },
-  };
+  const GROK_COST_PER_IMAGE = 0.07; // Grok has one flat rate, no quality tiers
 
-  return sceneCount * costs[provider][quality];
+  const costPerImage =
+    provider === "openai"
+      ? (OPENAI_IMAGE_MODELS[model] ?? OPENAI_IMAGE_MODELS[DEFAULT_OPENAI_IMAGE_MODEL]).costPerImage
+      : GROK_COST_PER_IMAGE;
+
+  return sceneCount * costPerImage;
 }
 
 /**

@@ -35,7 +35,7 @@ export const ImageVariationPicker: React.FC<ImageVariationPickerProps> = ({
   const [error, setError] = useState<string | null>(null);
 
   const variationCount = 3;
-  const cost = estimateCost(variationCount, project?.apiProvider || "openai", "standard");
+  const cost = estimateCost(variationCount, project?.apiProvider || "openai", project?.imageModel);
 
   const handleGenerate = async () => {
     if (!project || !project.apiProvider || !project.apiKey) {
@@ -54,8 +54,9 @@ export const ImageVariationPicker: React.FC<ImageVariationPickerProps> = ({
           prompt,
           provider: project.apiProvider,
           apiKey: project.apiKey,
-          // size and quality removed - Grok doesn't support these parameters
-          // Images are automatically resized to 1792x1024 in post-processing
+          model: project.imageModel,
+          // size/quality come from the model registry; Grok ignores both.
+          // Images are resized to 1792x1024 in post-processing.
         },
         variationCount
       );

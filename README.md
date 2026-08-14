@@ -4,6 +4,8 @@ Transform your Suno AI-generated songs into professional HD music videos with AI
 
 ## ✨ Features
 
+- **💾 Autosave & Resume** - The project (including generated images and videos) is saved to IndexedDB as you work, so a refresh or a crash doesn't lose it
+
 - **🎨 Interactive UI** - Beautiful web interface with Shadcn/ui components
 - **👀 Real-time Preview** - See your video in the Remotion Player before rendering
 - **✏️ Prompt Editor** - Edit AI image prompts for each scene interactively
@@ -58,9 +60,16 @@ Upload your files:
 - **Suno style prompt** (optional) - The prompt you used to generate the song
 
 Configure AI settings:
-- Choose API provider (OpenAI DALL-E 3 or Grok)
-- Enter your API key
+- Choose API provider (OpenAI or Grok) and, for OpenAI, the image model
+- Enter your API key (required to create a project; optional when importing a
+  complete project you only want to re-render)
 - Set base visual style (e.g., "photorealistic, cinematic")
+
+Picking the SRT immediately shows line count, song length, scene count and a
+real cost estimate before you spend anything.
+
+If you were working on something earlier, a **Resume your last project** card
+appears at the top of this screen - see Autosave below.
 
 ### 2. Scene Grouping
 
@@ -72,6 +81,8 @@ Organize your lyrics into scene groups:
 ### 3. Edit Prompts
 
 Review and customize AI image prompts for each scene:
+- Run **AI Enhance** once for the whole song (prompts are enhanced per scene
+  group, which is why this happens here rather than during setup)
 - Click any scene to expand and edit
 - Modify prompts to fine-tune visual output
 - See extracted style elements and mood
@@ -80,6 +91,7 @@ Review and customize AI image prompts for each scene:
 ### 4. Generate Images
 
 Queue-based image generation with progress tracking:
+- Runs several requests in parallel (**Parallel requests** selector, default 3 - lower it if your account hits rate limits)
 - Start/pause generation at any time
 - See real-time progress for each scene
 - Retry failed generations
@@ -101,11 +113,15 @@ Configure overlay animations:
 
 ### 7. Preview & Render
 
-Interactive Remotion Player:
-- Preview full video with timeline scrubbing
-- See Ken Burns effects in action
-- Review scene list
-- Export to final MP4 (requires @remotion/renderer setup)
+Interactive Remotion Player, plus a filmstrip timeline:
+- Every scene appears as a cell, as wide as it is long, filled with the media
+  that plays there - so gaps, long shots and scenes still missing media are
+  visible at a glance
+- Click a cell to jump to that scene, or click empty space to jump to that
+  moment; hover for a larger preview with the lyrics and timing
+- Zoom in (up to 16x) when scenes get too thin to tell apart; the view follows
+  the playhead
+- Render to a final file through the render server
 
 ## 🎯 Project Structure
 
@@ -122,20 +138,30 @@ suno-video-generator/
 │   │   ├── IntroOutroEditor.tsx
 │   │   └── VideoPreview.tsx
 │   ├── remotion/           # Remotion video components
+│   │   ├── index.tsx       # Remotion entry point (registerRoot)
+│   │   ├── timing.ts       # Shared duration math (preview == render)
 │   │   ├── VideoComposition.tsx
-│   │   ├── Scene.tsx       # With Ken Burns effects
+│   │   ├── SceneGroup.tsx  # Media + Ken Burns + lyric overlay
+│   │   ├── Scene.tsx       # Legacy per-scene renderer
 │   │   ├── SongInfoOverlay.tsx
 │   │   └── Outro.tsx
 │   ├── lib/                # Core logic
 │   │   ├── srt-parser.ts
-│   │   ├── image-api.ts
+│   │   ├── scene-grouper.ts
+│   │   ├── image-api.ts    # Provider + model registry
+│   │   ├── async-pool.ts   # Bounded-concurrency helper
+│   │   ├── api.ts          # Render server URL
 │   │   ├── project-context.tsx
 │   │   ├── project-storage.ts
 │   │   └── utils.ts
 │   ├── types/              # TypeScript definitions
 │   ├── App.tsx             # Main application
-│   ├── web.tsx             # Web entry point
-│   └── index.ts            # Remotion entry point
+│   └── web.tsx             # Web entry point
+├── server/                 # Express render server
+│   ├── config.ts           # Ports, URLs, paths, upload limits
+│   ├── routes/render.ts    # Upload + job API
+│   ├── render-queue.ts
+│   └── renderer.ts         # Remotion bundle + renderMedia
 ├── legacy/                 # Original Python scripts
 └── public/
 ```
@@ -151,7 +177,32 @@ export OPENAI_API_KEY="sk-xxxxx"
 export XAI_API_KEY="xai-xxxxx"
 ```
 
-Or enter directly in the web UI (not stored permanently).
+Or enter directly in the web UI. The key is kept in memory for the session only -
+it is never written to disk and never included in saved projects or exports.
+
+### Image Model (OpenAI)
+
+Choose the image model in Step 1:
+
+| Model | Size | Notes |
+|-------|------|-------|
+| `dall-e-3` (default) | 1792x1024 | Widely available, ~$0.08/image |
+| `gpt-image-1` | 1536x1024 | Better prompt adherence, requires a verified OpenAI org |
+
+Grok exposes a single image model, so the selector is hidden for that provider.
+
+### Render Server
+
+The server reads its configuration from the environment:
+
+```bash
+PORT=3002                                  # listen port
+RENDER_SERVER_URL=http://localhost:3002    # URL handed to the browser/renderer
+ALLOWED_ORIGINS=http://localhost:3001      # CORS allow-list (comma separated)
+MAX_UPLOAD_MB=200                          # per-file upload limit
+```
+
+The web app points at `http://localhost:3002` unless `VITE_RENDER_SERVER_URL` is set.
 
 ### Video Settings
 
@@ -243,14 +294,49 @@ Save and restore entire projects for later editing:
 - **Cross-Session Support** - Import projects in new browser sessions
 - **Versioned Manifest** - Future-proof export format
 
+## 💾 Autosave & Resume
+
+Everything used to live in memory, so a browser refresh lost the whole project.
+The app now writes to IndexedDB about a second after each change:
+
+- Project structure, scene groups, prompts, display settings and overlay config
+- Generated images and videos (the actual bytes, not the blob URLs, which die
+  with the page) plus the audio, SRT and style files you uploaded
+- Which step you were on, so Resume drops you back where you left off
+
+Reload the page and the setup screen offers **Resume your last project** with a
+summary of what was saved, or **Discard** to start clean. A "Saved 14:32"
+indicator in the header shows the state of the last write.
+
+Two notes:
+
+- **Your API key is never written to storage.** It stays in memory for the
+  session. After resuming, re-enter it in Step 1 if you want to generate more.
+- Media is stored once and reused across scenes that share it, and only new
+  media is written on each save - autosaving during a generation run costs one
+  small record, not a rewrite of every image. If the browser reports its
+  storage quota is full, the header shows a warning; export the project to keep
+  it safe.
+
+This is a convenience layer, not a backup - **Export Complete Project** on the
+final step is still the way to move work between machines or keep it long-term.
+
 ## 📊 Cost Estimation
 
-**OpenAI DALL-E 3:**
-- ~$0.08 per image (HD, 1792x1024)
-- 3-min song (~36 scenes) = $2.88
-- 4-min song (~60 scenes) = $4.80
+Step 1 parses your SRT as soon as you pick it and shows the real numbers:
+lyric line count, song length, scene count, and how many images actually need
+generating after reuse. The estimate updates with the provider/model you choose.
 
-Generation time: ~2-3 minutes per image
+Approximate list prices used for the estimate:
+
+| Provider / model | ~Cost per image |
+|------------------|-----------------|
+| OpenAI `dall-e-3` (HD) | $0.08 |
+| OpenAI `gpt-image-1` (high) | $0.17 |
+| Grok | $0.07 |
+
+Prices change - treat the estimate as a guide, not a quote. Scene grouping and
+chorus reuse typically cut the image count well below the lyric line count.
 
 ## 🛠️ Development
 
@@ -291,7 +377,7 @@ npm run build
 ### Type Checking
 
 ```bash
-npx tsc --noEmit
+npm run typecheck    # web app + render server
 ```
 
 ## 🎨 Customization

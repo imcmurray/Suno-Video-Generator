@@ -54,6 +54,9 @@ Thumbs.db
 # IDE
 .vscode/
 .idea/
+
+# Claude Code per-machine settings (permissions etc.)
+.claude/settings.local.json
 *.sublime-*
 
 # Temporary Files

@@ -1,12 +1,34 @@
 import React, { useState, useMemo, useEffect, useRef, useCallback } from "react";
 import { Player, PlayerRef } from "@remotion/player";
-import { prefetch } from "remotion";
 import { Play, Download, FileVideo, Save, FileArchive, FileText, FileJson } from "lucide-react";
 import { Button } from "./ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "./ui/card";
 import { useProject } from "../lib/project-context";
 import { VideoComposition } from "../remotion/VideoComposition";
 import { saveProject, exportImages, exportSRT, exportPrompts, exportCompleteProject } from "../lib/project-storage";
+import { calculateVideoDurationInFrames, getOutroStartSeconds, FPS } from "../remotion/timing";
+import { GroupTimeline, TimelineSegment } from "./GroupTimeline";
+import { getThumbnailSource } from "../lib/media-utils";
+import { formatClock } from "../lib/utils";
+import { renderApi } from "../lib/api";
+import { VideoCompositionProps } from "../types";
+
+/**
+ * How far picture and sound may drift before the Player is nudged.
+ * Below roughly a third of a second the correction is more distracting than
+ * the drift.
+ */
+const DRIFT_TOLERANCE_SECONDS = 0.35;
+
+/** Trigger the browser download without navigating the app away from the page. */
+const downloadRenderedVideo = (jobId: string) => {
+  const link = document.createElement("a");
+  link.href = renderApi.download(jobId);
+  link.download = `music-video-${jobId}.mov`;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+};
 
 export const VideoPreview: React.FC = () => {
   const { project } = useProject();
@@ -15,101 +37,90 @@ export const VideoPreview: React.FC = () => {
   const [renderJobId, setRenderJobId] = useState<string | null>(null);
   const [renderedVideoJobId, setRenderedVideoJobId] = useState<string | null>(null);
 
-  if (!project || !project.audioFile) return null;
-
-  // FPS constant
-  const fps = 30;
+  const audioFile = project?.audioFile;
+  const fps = FPS;
 
   // Refs for syncing audio with Player
   const playerRef = useRef<PlayerRef>(null);
   const audioRef = useRef<HTMLAudioElement>(null);
-  const [isPlaying, setIsPlaying] = useState(false);
+  const isPlayingRef = useRef(false);
+  /** True while we are seeking the Player ourselves, so we ignore the echo. */
+  const correctingRef = useRef(false);
 
   // Create blob URL for audio
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
 
   useEffect(() => {
-    let cleanup: (() => void) | undefined;
+    if (!audioFile) return;
 
-    const setupAudio = async () => {
-      console.log("Setting up audio with prefetch...");
-      console.log("Audio file type:", project.audioFile!.type);
-      console.log("Audio file size:", project.audioFile!.size, "bytes");
+    // Plain object URL: the <audio> element reads it directly, so there is
+    // nothing for Remotion to prefetch
+    const blobUrl = URL.createObjectURL(audioFile);
+    setAudioUrl(blobUrl);
 
-      const blobUrl = URL.createObjectURL(project.audioFile!);
-      console.log("✓ Audio blob URL created:", blobUrl);
-
-      // Prefetch the audio so Remotion Player can use it
-      console.log("Prefetching audio for Remotion...");
-      const { free, waitUntilDone } = prefetch(blobUrl, {
-        method: "blob-url",
-      });
-
-      await waitUntilDone();
-      console.log("✓ Audio prefetch complete");
-      setAudioUrl(blobUrl);
-
-      cleanup = () => {
-        console.log("Cleaning up audio resources");
-        free();
-        URL.revokeObjectURL(blobUrl);
-      };
+    return () => {
+      setAudioUrl(null);
+      URL.revokeObjectURL(blobUrl);
     };
+  }, [audioFile]);
 
-    setupAudio();
-
-    return () => cleanup?.();
-  }, [project.audioFile]);
-
-  // Sync HTML5 audio with Remotion Player
+  // Sync the hidden <audio> element with the Player.
+  //
+  // Deliberately does not depend on isPlaying: the handlers below set it, so
+  // including it would tear down and re-subscribe on every play and pause.
   useEffect(() => {
     const player = playerRef.current;
     const audio = audioRef.current;
 
     if (!player || !audio || !audioUrl) return;
 
-    console.log("[Audio Sync] Setting up audio synchronization");
-
-    // Handle play event
     const handlePlay = () => {
-      console.log("[Audio Sync] Player started playing");
-      setIsPlaying(true);
-      const currentFrame = player.getCurrentFrame();
-      const currentTime = currentFrame / fps;
-      audio.currentTime = currentTime;
-      audio.play().catch(err => console.error("[Audio Sync] Play failed:", err));
+      isPlayingRef.current = true;
+      audio.currentTime = player.getCurrentFrame() / fps;
+      audio.play().catch((err) => console.error("[Audio] Playback was blocked:", err));
     };
 
-    // Handle pause event
     const handlePause = () => {
-      console.log("[Audio Sync] Player paused");
-      setIsPlaying(false);
+      isPlayingRef.current = false;
       audio.pause();
     };
 
-    // Handle seek event
     const handleSeek = (e: { detail: { frame: number } }) => {
-      const currentTime = e.detail.frame / fps;
-      console.log("[Audio Sync] Seeking to:", currentTime.toFixed(2), "seconds");
-      audio.currentTime = currentTime;
+      // Ignore the echo of a seek we issued ourselves to catch up to the audio
+      if (correctingRef.current) {
+        correctingRef.current = false;
+        return;
+      }
+      audio.currentTime = e.detail.frame / fps;
     };
 
-    // Handle frame update for time sync (throttled)
-    let lastSyncFrame = 0;
-    const handleFrameUpdate = (e: { detail: { frame: number } }) => {
-      // Only sync every 30 frames (1 second) to avoid overhead
-      if (Math.abs(e.detail.frame - lastSyncFrame) > 30) {
-        lastSyncFrame = e.detail.frame;
-        const expectedTime = e.detail.frame / fps;
-        const actualTime = audio.currentTime;
-        const drift = Math.abs(expectedTime - actualTime);
+    // The composition's audio track is disabled in the preview (see
+    // compositionProps below), so the Player's own mute/volume controls would
+    // otherwise do nothing audible. Mirror them onto the element that plays.
+    const applyVolume = () => {
+      audio.muted = player.isMuted();
+      audio.volume = player.getVolume();
+    };
+    applyVolume();
 
-        // Re-sync if drift exceeds 0.2 seconds
-        if (drift > 0.2 && isPlaying) {
-          console.log("[Audio Sync] Correcting drift:", drift.toFixed(3), "seconds");
-          audio.currentTime = expectedTime;
-        }
-      }
+    // Keep picture and sound together.
+    //
+    // The audio element is the master clock: it runs in real time, while the
+    // Player can fall behind on a heavy composition. Pulling the audio back to
+    // the Player's frame (the old behaviour) made the music stutter every
+    // second on a slow scene, so the Player is nudged forward instead.
+    let lastCheckedFrame = 0;
+    const handleFrameUpdate = (e: { detail: { frame: number } }) => {
+      if (!isPlayingRef.current) return;
+      if (Math.abs(e.detail.frame - lastCheckedFrame) < fps) return; // check ~1x/second
+
+      lastCheckedFrame = e.detail.frame;
+
+      const drift = audio.currentTime - e.detail.frame / fps;
+      if (Math.abs(drift) < DRIFT_TOLERANCE_SECONDS) return;
+
+      correctingRef.current = true;
+      player.seekTo(Math.round(audio.currentTime * fps));
     };
 
     // Subscribe to Player events
@@ -117,48 +128,112 @@ export const VideoPreview: React.FC = () => {
     player.addEventListener("pause", handlePause);
     player.addEventListener("seeked", handleSeek as any);
     player.addEventListener("frameupdate", handleFrameUpdate as any);
+    player.addEventListener("mutechange", applyVolume);
+    player.addEventListener("volumechange", applyVolume);
 
     return () => {
       player.removeEventListener("play", handlePlay);
       player.removeEventListener("pause", handlePause);
       player.removeEventListener("seeked", handleSeek as any);
       player.removeEventListener("frameupdate", handleFrameUpdate as any);
+      player.removeEventListener("mutechange", applyVolume);
+      player.removeEventListener("volumechange", applyVolume);
     };
-  }, [audioUrl, fps, isPlaying]);
+  }, [audioUrl, fps]);
+
+  // Memoized so the Player isn't handed a new props object on every render,
+  // which would remount the whole composition (and stutter playback).
+  const compositionProps = useMemo<VideoCompositionProps>(
+    () => ({
+      scenes: project?.scenes ?? [],
+      // Preview audio comes from the hidden <audio> element below, which we
+      // keep in sync with the Player. Handing the composition the same track
+      // would play it twice (and the Player's mute would only silence one).
+      // The server render builds its own props with the uploaded audio.
+      audioPath: null,
+      sceneGroups: project?.sceneGroups,
+      lyricLines: project?.lyricLines,
+      useGrouping: project?.useGrouping,
+      outroConfig: project?.outroConfig,
+      songInfoConfig: project?.songInfoConfig,
+      sunoStyleText: project?.metadata?.sunoStyleText,
+    }),
+    [
+      project?.scenes,
+      audioUrl,
+      project?.sceneGroups,
+      project?.lyricLines,
+      project?.useGrouping,
+      project?.outroConfig,
+      project?.songInfoConfig,
+      project?.metadata?.sunoStyleText,
+    ]
+  );
+
+  // Same helper the server render uses, so preview length == exported length
+  const durationInFrames = useMemo(
+    () => calculateVideoDurationInFrames(compositionProps),
+    [compositionProps]
+  );
+
+  if (!project || !audioFile) return null;
 
   // Check if using grouping mode
   const usingGrouping = project.useGrouping && project.sceneGroups && project.lyricLines;
 
-  // Sort scene groups by start time to ensure correct ordering for duration calculation
+  // Chronological order for the summary panels below
   const sortedSceneGroups = project.sceneGroups
     ? [...project.sceneGroups].sort((a, b) => a.start - b.start)
     : undefined;
+  const totalDurationSeconds = durationInFrames / fps;
 
-  // Calculate total duration in frames (use sorted groups to get chronologically last group)
-  let totalDurationSeconds = usingGrouping
-    ? (sortedSceneGroups && sortedSceneGroups.length > 0
-        ? sortedSceneGroups[sortedSceneGroups.length - 1].end
-        : 60)
-    : (project.scenes[project.scenes.length - 1]?.end || 60);
+  const timelineSegments: TimelineSegment[] = (() => {
+    const scenes: TimelineSegment[] =
+      usingGrouping && sortedSceneGroups
+        ? sortedSceneGroups.map((group, index) => {
+            const { src, type } = getThumbnailSource(group);
+            return {
+              id: group.id,
+              index: index + 1,
+              start: group.start,
+              end: group.end,
+              duration: group.duration,
+              label:
+                group.combinedLyrics ||
+                (group.isInstrumental ? "Instrumental break" : "No lyrics"),
+              src,
+              mediaType: type,
+              kind: group.isInstrumental ? "instrumental" : "scene",
+              reused: group.isReusedGroup,
+            };
+          })
+        : project.scenes.map((scene) => ({
+            id: String(scene.sequence),
+            index: scene.sequence,
+            start: scene.start,
+            end: scene.end,
+            duration: scene.duration,
+            label: scene.lyricCleaned || scene.lyric,
+            src: scene.imagePath,
+            kind: "scene",
+          }));
 
-  // Add outro duration if enabled (including transition buffer before outro)
-  if (project.outroConfig?.enabled) {
-    const transitionBuffer = 0.5; // Same as transitionDurationSeconds in VideoComposition
-    totalDurationSeconds += transitionBuffer + project.outroConfig.duration;
-  }
+    if (!project.outroConfig?.enabled) return scenes;
 
-  const durationInFrames = Math.floor(totalDurationSeconds * fps);
-
-  const compositionProps = {
-    scenes: project.scenes,
-    audioPath: audioUrl,
-    sceneGroups: project.sceneGroups,
-    lyricLines: project.lyricLines,
-    useGrouping: project.useGrouping,
-    outroConfig: project.outroConfig,
-    songInfoConfig: project.songInfoConfig,
-    sunoStyleText: project.metadata?.sunoStyleText,
-  };
+    const outroStart = getOutroStartSeconds(compositionProps);
+    return [
+      ...scenes,
+      {
+        id: "outro",
+        index: 0,
+        start: outroStart,
+        end: outroStart + project.outroConfig.duration,
+        duration: project.outroConfig.duration,
+        label: "Credits and video showcase",
+        kind: "outro",
+      },
+    ];
+  })();
 
   // Show loading message while audio is being prefetched
   if (!audioUrl) {
@@ -167,7 +242,7 @@ export const VideoPreview: React.FC = () => {
         <Card>
           <CardHeader>
             <CardTitle>Loading Audio...</CardTitle>
-            <CardDescription>Prefetching audio for playback</CardDescription>
+            <CardDescription>Preparing the audio track for playback</CardDescription>
           </CardHeader>
         </Card>
       </div>
@@ -191,8 +266,6 @@ export const VideoPreview: React.FC = () => {
 
       // Upload media files from sceneGroups
       if (usingGrouping && project.sceneGroups) {
-        console.log("Collecting media files from scene groups...");
-
         for (const group of project.sceneGroups) {
           // Skip reused groups - they'll reference the original group's media
           if (group.isReusedGroup) continue;
@@ -214,7 +287,6 @@ export const VideoPreview: React.FC = () => {
               // Upload with a unique key
               const fileKey = `media_${group.id}`;
               formData.append(fileKey, file);
-              console.log(`Added ${isVideo ? 'video' : 'image'}: ${fileKey} (${filename})`);
             } catch (error) {
               console.error(`Failed to upload media for group ${group.id}:`, error);
             }
@@ -272,13 +344,11 @@ export const VideoPreview: React.FC = () => {
         // Upload QR images if present (convert blob URLs to files)
         if (project.outroConfig.githubQrImage) {
           try {
-            console.log("[Render] Uploading GitHub QR from blob:", project.outroConfig.githubQrImage.substring(0, 50));
             const response = await fetch(project.outroConfig.githubQrImage);
             const blob = await response.blob();
             const file = new File([blob], "qr_github.png", { type: "image/png" });
             formData.append("qr_github", file);
             outroConfigForBackend.githubQrFileKey = "qr_github";
-            console.log("[Render] Added GitHub QR image to upload");
           } catch (error) {
             console.error("[Render] Failed to upload GitHub QR image:", error);
           }
@@ -286,31 +356,27 @@ export const VideoPreview: React.FC = () => {
 
         if (project.outroConfig.bitcoinQrImage) {
           try {
-            console.log("[Render] Uploading Bitcoin QR from blob:", project.outroConfig.bitcoinQrImage.substring(0, 50));
             const response = await fetch(project.outroConfig.bitcoinQrImage);
             const blob = await response.blob();
             const file = new File([blob], "qr_bitcoin.png", { type: "image/png" });
             formData.append("qr_bitcoin", file);
             outroConfigForBackend.bitcoinQrFileKey = "qr_bitcoin";
-            console.log("[Render] Added Bitcoin QR image to upload");
           } catch (error) {
             console.error("[Render] Failed to upload Bitcoin QR image:", error);
           }
         }
 
-        console.log("[Render] outroConfig for backend:", JSON.stringify(outroConfigForBackend));
         formData.append("outroConfig", JSON.stringify(outroConfigForBackend));
       }
 
       // Include song info configuration if enabled
       if (project.songInfoConfig?.enabled) {
-        console.log("[Render] songInfoConfig for backend:", JSON.stringify(project.songInfoConfig));
         formData.append("songInfoConfig", JSON.stringify(project.songInfoConfig));
       }
 
       // Start render job
       console.log("Starting render job...");
-      const response = await fetch("http://localhost:3002/api/render", {
+      const response = await fetch(renderApi.create(), {
         method: "POST",
         body: formData, // Send as multipart/form-data
       });
@@ -328,7 +394,7 @@ export const VideoPreview: React.FC = () => {
       // Poll for progress
       const pollInterval = setInterval(async () => {
         try {
-          const statusResponse = await fetch(`http://localhost:3002/api/render/${jobId}/status`);
+          const statusResponse = await fetch(renderApi.status(jobId));
           if (!statusResponse.ok) {
             throw new Error("Failed to get render status");
           }
@@ -344,7 +410,7 @@ export const VideoPreview: React.FC = () => {
             setRenderedVideoJobId(jobId);
 
             // Download the video
-            window.location.href = `http://localhost:3002/api/render/${jobId}/download`;
+            downloadRenderedVideo(jobId);
 
             alert("Video rendered successfully! Download started.");
           } else if (statusData.status === "failed") {
@@ -367,7 +433,7 @@ export const VideoPreview: React.FC = () => {
 
   const handleReDownload = () => {
     if (renderedVideoJobId) {
-      window.location.href = `http://localhost:3002/api/render/${renderedVideoJobId}/download`;
+      downloadRenderedVideo(renderedVideoJobId);
     }
   };
 
@@ -473,7 +539,6 @@ export const VideoPreview: React.FC = () => {
                   initiallyShowControls={5000}
                   spaceKeyToPlayOrPause={true}
                   autoPlay={false}
-                  initiallyMuted={true}
                   numberOfSharedAudioTags={0}
                 />
               </div>
@@ -488,60 +553,12 @@ export const VideoPreview: React.FC = () => {
                 />
               )}
 
-              {/* Scene/Group Timeline */}
-              <div className="mt-4 space-y-2">
-                <p className="text-sm font-medium">
-                  {usingGrouping ? "Group Timeline" : "Scene Timeline"}
-                </p>
-                <div className="flex gap-1 h-8 bg-muted rounded overflow-hidden">
-                  {usingGrouping && sortedSceneGroups ? (
-                    sortedSceneGroups.map((group, index) => {
-                      const widthPercent =
-                        (group.duration / totalDurationSeconds) * 100;
-                      return (
-                        <div
-                          key={group.id}
-                          className="bg-primary hover:bg-primary/80 transition-colors cursor-pointer relative group"
-                          style={{ width: `${widthPercent}%` }}
-                          title={group.combinedLyrics}
-                        >
-                          <div className="absolute inset-0 flex items-center justify-center">
-                            <span className="text-xs text-primary-foreground font-medium opacity-0 group-hover:opacity-100">
-                              {index + 1}
-                            </span>
-                          </div>
-                        </div>
-                      );
-                    })
-                  ) : (
-                    project.scenes.map((scene) => {
-                      const widthPercent =
-                        (scene.duration / totalDurationSeconds) * 100;
-                      return (
-                        <div
-                          key={scene.sequence}
-                          className="bg-primary hover:bg-primary/80 transition-colors cursor-pointer relative group"
-                          style={{ width: `${widthPercent}%` }}
-                          title={scene.lyricCleaned}
-                        >
-                          <div className="absolute inset-0 flex items-center justify-center">
-                            <span className="text-xs text-primary-foreground font-medium opacity-0 group-hover:opacity-100">
-                              {scene.sequence}
-                            </span>
-                          </div>
-                        </div>
-                      );
-                    })
-                  )}
-                </div>
-                <div className="flex justify-between text-xs text-muted-foreground">
-                  <span>0:00</span>
-                  <span>
-                    {Math.floor(totalDurationSeconds / 60)}:
-                    {String(Math.floor(totalDurationSeconds % 60)).padStart(2, "0")}
-                  </span>
-                </div>
-              </div>
+              <GroupTimeline
+                segments={timelineSegments}
+                totalDuration={totalDurationSeconds}
+                fps={fps}
+                playerRef={playerRef}
+              />
             </CardContent>
           </Card>
         </div>
@@ -566,9 +583,8 @@ export const VideoPreview: React.FC = () => {
               </div>
               <div>
                 <p className="text-sm text-muted-foreground">Duration</p>
-                <p className="text-lg font-semibold">
-                  {Math.floor(totalDurationSeconds / 60)}:
-                  {String(Math.floor(totalDurationSeconds % 60)).padStart(2, "0")}
+                <p className="text-lg font-semibold tabular-nums">
+                  {formatClock(totalDurationSeconds)}
                 </p>
               </div>
               <div>

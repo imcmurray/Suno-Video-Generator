@@ -3,8 +3,89 @@
  */
 
 import { isValidBlobURL } from './blob-manager';
+import type { SceneGroup } from '../types';
 
 export type MediaOrientation = 'portrait' | 'landscape' | 'square';
+
+/**
+ * Media type of a group's active media.
+ *
+ * Blob URLs carry no extension, so the MediaVersions array is the only
+ * reliable source; the extension check is a fallback for imported paths.
+ */
+export function getActiveMediaType(
+  group: Pick<SceneGroup, 'imagePath' | 'mediaVersions' | 'activeMediaId'>
+): 'image' | 'video' | undefined {
+  if (!group.imagePath) return undefined;
+
+  const active =
+    group.mediaVersions?.find((version) => version.id === group.activeMediaId) ??
+    group.mediaVersions?.find((version) => version.path === group.imagePath);
+
+  if (active) return active.type;
+
+  return /\.(mp4|mov|webm)(\?|$)/i.test(group.imagePath) ? 'video' : 'image';
+}
+
+/**
+ * Media type for a group, resolving reused groups against the group they copy.
+ *
+ * A reused group points at the original's media but usually carries no
+ * mediaVersions of its own, and blob URLs have no extension to fall back on.
+ * Guessing wrong puts a video inside an <Img>, which fails to decode - in the
+ * player that aborts playback, in a render it aborts the render.
+ */
+export function resolveGroupMediaType(
+  group: SceneGroup,
+  allGroups: SceneGroup[] | undefined
+): 'image' | 'video' | undefined {
+  if (!group.imagePath) return undefined;
+
+  const ownType = findVersionType(group, group.imagePath, group.activeMediaId);
+  if (ownType) return ownType;
+
+  if (group.originalGroupId) {
+    const original = allGroups?.find((candidate) => candidate.id === group.originalGroupId);
+    const originalType = original
+      ? findVersionType(original, group.imagePath, group.activeMediaId)
+      : undefined;
+    if (originalType) return originalType;
+  }
+
+  return /\.(mp4|mov|webm)(\?|$)/i.test(group.imagePath) ? 'video' : 'image';
+}
+
+function findVersionType(
+  group: Pick<SceneGroup, 'mediaVersions'>,
+  path: string,
+  activeMediaId?: string
+): 'image' | 'video' | undefined {
+  const version =
+    group.mediaVersions?.find((candidate) => candidate.id === activeMediaId) ??
+    group.mediaVersions?.find((candidate) => candidate.path === path);
+
+  return version?.type;
+}
+
+/**
+ * Best still to show for a group in a list or strip.
+ *
+ * Prefers an image version when one exists: it is the frame the video was
+ * animated from, and a page full of <video> elements is far heavier than the
+ * same number of images.
+ */
+export function getThumbnailSource(
+  group: Pick<SceneGroup, 'imagePath' | 'mediaVersions' | 'activeMediaId'>
+): { src?: string; type?: 'image' | 'video' } {
+  if (!group.imagePath) return {};
+
+  const stillVersion = group.mediaVersions?.find((version) => version.type === 'image');
+  if (stillVersion?.path) {
+    return { src: stillVersion.path, type: 'image' };
+  }
+
+  return { src: group.imagePath, type: getActiveMediaType(group) };
+}
 
 // Track logged messages to prevent console spam
 const loggedMessages = new Set<string>();

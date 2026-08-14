@@ -20,7 +20,9 @@ const getMediaType = (sceneGroup: SceneGroupType): 'image' | 'video' => {
   return 'image';
 };
 
-// Helper to get Ken Burns animation configuration based on preset
+// Ken Burns configuration per preset.
+// Pans need enough scale headroom to cover the translation, otherwise the
+// image edge slides into frame and shows black bars.
 const getKenBurnsConfig = (preset?: string) => {
   switch (preset) {
     case 'static':
@@ -30,13 +32,13 @@ const getKenBurnsConfig = (preset?: string) => {
     case 'zoom-out':
       return { startScale: 1.15, endScale: 1, translateX: 0, translateY: 0 };
     case 'pan-left':
-      return { startScale: 1, endScale: 1.05, translateX: 0, translateY: -80 };
+      return { startScale: 1.15, endScale: 1.15, translateX: -80, translateY: 0 };
     case 'pan-right':
-      return { startScale: 1, endScale: 1.05, translateX: 0, translateY: 80 };
+      return { startScale: 1.15, endScale: 1.15, translateX: 80, translateY: 0 };
     case 'pan-up':
-      return { startScale: 1, endScale: 1.05, translateX: -60, translateY: 0 };
+      return { startScale: 1.15, endScale: 1.15, translateX: 0, translateY: -60 };
     case 'pan-down':
-      return { startScale: 1, endScale: 1.05, translateX: 60, translateY: 0 };
+      return { startScale: 1.15, endScale: 1.15, translateX: 0, translateY: 60 };
     default:
       // Default to zoom-in for backwards compatibility
       return { startScale: 1, endScale: 1.15, translateX: 0, translateY: 0 };
@@ -44,7 +46,7 @@ const getKenBurnsConfig = (preset?: string) => {
 };
 
 // Helper to validate media paths and prevent invalid URL loading
-const isValidMediaPath = (path: string | undefined): boolean => {
+const isValidMediaPath = (path: string | undefined): path is string => {
   // Check for undefined, null, empty
   if (!path || path.trim() === '') return false;
 
@@ -78,36 +80,64 @@ const isValidMediaPath = (path: string | undefined): boolean => {
   return true;
 };
 
+interface MediaLayerProps {
+  src: string;
+  isVideo: boolean;
+  style: React.CSSProperties;
+  onError: () => void;
+  /** Video playback options - ignored for images */
+  video: {
+    playbackRate: number;
+    /** Frame to start the source video from (Remotion counts in frames, not seconds) */
+    trimBefore: number;
+    shouldLoop: boolean;
+    loopDurationInFrames: number;
+  };
+}
+
+/**
+ * One image or video layer. Videos are wrapped in <Loop> only when the scene
+ * outlasts the clip, so short clips fill the whole group.
+ */
+const MediaLayer: React.FC<MediaLayerProps> = ({ src, isVideo, style, video, onError }) => {
+  if (!isVideo) {
+    // Without onError, Remotion retries and then cancels the render
+    return <Img src={src} style={style} onError={onError} />;
+  }
+
+  const element = (
+    <OffthreadVideo
+      src={src}
+      muted
+      playbackRate={video.playbackRate}
+      trimBefore={video.trimBefore}
+      delayRenderTimeoutInMilliseconds={60000}
+      style={style}
+      onError={onError}
+    />
+  );
+
+  return video.shouldLoop ? (
+    <Loop durationInFrames={video.loopDurationInFrames}>{element}</Loop>
+  ) : (
+    element
+  );
+};
+
 export const SceneGroup: React.FC<SceneGroupProps> = ({
   sceneGroup,
   lyricLines,
   durationInFrames,
+  mediaType,
 }) => {
+  // Media that will not decode: keep the composition alive and show the
+  // placeholder instead of letting Remotion cancel the whole render
+  const [mediaFailed, setMediaFailed] = React.useState(false);
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
 
-  // Debug: Log display settings on first frame
-  if (frame === 0) {
-    console.log(`[SceneGroup] ${sceneGroup.id.substring(0, 8)} display settings:`, {
-      displayMode: sceneGroup.displayMode,
-      kenBurnsPreset: sceneGroup.kenBurnsPreset,
-      coverVerticalPosition: sceneGroup.coverVerticalPosition,
-    });
-  }
-
-  // Log when this component renders (only on frame 0 to avoid spam)
-  if (frame === 0) {
-    console.log('[SceneGroup] 🎬 Rendering group:', {
-      groupId: sceneGroup.id.substring(0, 8),
-      displayMode: sceneGroup.displayMode,
-      imagePath: sceneGroup.imagePath?.substring(0, 50),
-      hasValidPath: isValidMediaPath(sceneGroup.imagePath),
-      mediaType: getMediaType(sceneGroup),
-    });
-  }
-
-  // Crossfade transition duration (0.5 seconds at 30fps)
-  const transitionDuration = 15;
+  // Crossfade transition duration (0.5 seconds)
+  const transitionDuration = Math.round(fps * 0.5);
 
   // Fade in at the start
   const fadeIn = interpolate(
@@ -157,44 +187,67 @@ export const SceneGroup: React.FC<SceneGroupProps> = ({
     { extrapolateRight: "clamp" }
   );
 
-  // Check if the media is a video file using MediaVersions metadata
-  const isVideo = getMediaType(sceneGroup) === 'video';
+  // The composition resolves this (it can see the group a reused scene copies
+  // from); fall back to local detection for legacy callers
+  const isVideo = (mediaType ?? getMediaType(sceneGroup)) === 'video';
 
   // Get the active media version for video metadata
   const activeVersion = isVideo && sceneGroup.activeMediaId && sceneGroup.mediaVersions
     ? sceneGroup.mediaVersions.find(v => v.id === sceneGroup.activeMediaId)
     : null;
 
-  // Calculate playback rate based on video FPS (normalize to composition FPS of 30)
-  let playbackRate = 1;
-  if (activeVersion?.fps) {
-    playbackRate = activeVersion.fps / fps; // fps is composition FPS (30)
-    if (frame === 0) {
-      console.log(`[SceneGroup] 🎬 Applying playbackRate: ${playbackRate.toFixed(2)} (video: ${activeVersion.fps}fps / composition: ${fps}fps)`);
-    }
-  }
+  // Normalize source frame rate to the composition frame rate
+  const playbackRate = activeVersion?.fps ? activeVersion.fps / fps : 1;
 
-  // Get actual video duration from MediaVersion, or default to 6 seconds
+  // Actual video duration from MediaVersion, or the Grok default of 6 seconds
   const videoDurationSeconds = activeVersion?.duration || 6;
-  const videoLoopDuration = Math.ceil(videoDurationSeconds * fps);
+  const startOffsetSeconds = sceneGroup.videoStartOffset || 0;
+  // videoStartOffset is stored in seconds; Remotion trims in frames
+  const trimBefore = Math.max(0, Math.round(startOffsetSeconds * fps));
+  const usableDurationSeconds = Math.max(0.1, videoDurationSeconds - startOffsetSeconds);
+  const loopDurationInFrames = Math.max(1, Math.ceil(usableDurationSeconds * fps));
 
-  // Determine if video should loop (if group duration > actual video duration)
-  const shouldLoop = sceneGroup.duration > videoDurationSeconds;
+  // Loop only when the scene outlasts the remaining video
+  const shouldLoop = sceneGroup.duration > usableDurationSeconds;
 
-  if (frame === 0 && isVideo) {
-    console.log(`[SceneGroup] 🎬 Video loop config:`, {
-      videoDuration: videoDurationSeconds,
-      videoLoopDuration,
-      groupDuration: sceneGroup.duration,
-      shouldLoop,
-    });
-  }
+  const videoOptions = {
+    playbackRate,
+    trimBefore,
+    shouldLoop,
+    loopDurationInFrames,
+  };
 
   // Calculate current time and find active lyric line
   const currentTime = sceneGroup.start + (frame / fps);
   const activeLyricLine = lyricLines.find(
     (line) => currentTime >= line.start && currentTime < line.end
   );
+
+  // Per-line fade so lyrics don't pop in/out (CSS animations don't run in renders)
+  const lyricOpacity = activeLyricLine
+    ? interpolate(
+        currentTime,
+        [
+          activeLyricLine.start,
+          activeLyricLine.start + 0.2,
+          activeLyricLine.end - 0.2,
+          activeLyricLine.end,
+        ],
+        [0, 1, 1, 0],
+        { extrapolateLeft: "clamp", extrapolateRight: "clamp" }
+      )
+    : 0;
+
+  const handleMediaError = React.useCallback(() => {
+    console.warn(
+      `[SceneGroup] Media for scene ${sceneGroup.id.slice(0, 8)} could not be decoded:`,
+      sceneGroup.imagePath?.slice(0, 60)
+    );
+    setMediaFailed(true);
+  }, [sceneGroup.id, sceneGroup.imagePath]);
+
+  const transform = `translate(${translateX}px, ${translateY}px) scale(${scale})`;
+  const isContainBlur = sceneGroup.displayMode === 'contain-blur';
 
   return (
     <AbsoluteFill
@@ -205,176 +258,58 @@ export const SceneGroup: React.FC<SceneGroupProps> = ({
         opacity,
       }}
     >
-      {isValidMediaPath(sceneGroup.imagePath) ? (
+      {isValidMediaPath(sceneGroup.imagePath) && !mediaFailed ? (
         <>
-          {/* Render Video or Image with display mode */}
-          {sceneGroup.displayMode === 'contain-blur' ? (
+          {isContainBlur ? (
             <>
-              {frame === 0 && console.log('[SceneGroup] 📺 Creating 2 media elements for contain-blur mode')}
-              {/* Blurred background layer */}
-              {isVideo ? (
-                shouldLoop ? (
-                  <Loop durationInFrames={videoLoopDuration}>
-                    <OffthreadVideo
-                      src={sceneGroup.imagePath}
-                      muted={true}
-                      playbackRate={playbackRate}
-                      startFrom={sceneGroup.videoStartOffset || 0}
-                      delayRenderTimeoutInMilliseconds={60000}
-                      style={{
-                        position: "absolute",
-                        width: "100%",
-                        height: "100%",
-                        objectFit: "cover",
-                        filter: "blur(40px)",
-                        opacity: 0.6,
-                        transform: `scale(1.2)`,
-                      }}
-                      onError={() => frame === 0 && console.log('[SceneGroup] ❌ Video error (blurred background)')}
-                    />
-                  </Loop>
-                ) : (
-                  <OffthreadVideo
-                    src={sceneGroup.imagePath}
-                    muted={true}
-                    playbackRate={playbackRate}
-                    startFrom={sceneGroup.videoStartOffset || 0}
-                    delayRenderTimeoutInMilliseconds={60000}
-                    style={{
-                      position: "absolute",
-                      width: "100%",
-                      height: "100%",
-                      objectFit: "cover",
-                      filter: "blur(40px)",
-                      opacity: 0.6,
-                      transform: `scale(1.2)`,
-                    }}
-                    onError={() => frame === 0 && console.log('[SceneGroup] ❌ Video error (blurred background)')}
-                  />
-                )
-              ) : (
-                <Img
-                  src={sceneGroup.imagePath}
-                  style={{
-                    position: "absolute",
-                    width: "100%",
-                    height: "100%",
-                    objectFit: "cover",
-                    filter: "blur(40px)",
-                    opacity: 0.6,
-                    transform: `scale(1.2)`, // Prevent blur edge artifacts
-                  }}
-                  onError={() => frame === 0 && console.log('[SceneGroup] ❌ Image error (blurred background)')}
-                />
-              )}
-
+              {/* Blurred background fills the frame behind the contained media */}
+              <MediaLayer
+                src={sceneGroup.imagePath}
+                isVideo={isVideo}
+                video={videoOptions}
+                onError={handleMediaError}
+                style={{
+                  position: "absolute",
+                  width: "100%",
+                  height: "100%",
+                  objectFit: "cover",
+                  filter: "blur(40px)",
+                  opacity: 0.6,
+                  transform: "scale(1.2)", // Prevent blur edge artifacts
+                }}
+              />
               {/* Main content layer (contained) */}
-              {isVideo ? (
-                shouldLoop ? (
-                  <Loop durationInFrames={videoLoopDuration}>
-                    <OffthreadVideo
-                      src={sceneGroup.imagePath}
-                      muted={true}
-                      playbackRate={playbackRate}
-                      startFrom={sceneGroup.videoStartOffset || 0}
-                      delayRenderTimeoutInMilliseconds={60000}
-                      style={{
-                        position: "relative",
-                        width: "100%",
-                        height: "100%",
-                        objectFit: "contain",
-                        transform: `translate(${translateX}px, ${translateY}px) scale(${scale})`,
-                      }}
-                      onError={() => frame === 0 && console.log('[SceneGroup] ❌ Video error (main content)')}
-                    />
-                  </Loop>
-                ) : (
-                  <OffthreadVideo
-                    src={sceneGroup.imagePath}
-                    muted={true}
-                    playbackRate={playbackRate}
-                    startFrom={sceneGroup.videoStartOffset || 0}
-                    delayRenderTimeoutInMilliseconds={60000}
-                    style={{
-                      position: "relative",
-                      width: "100%",
-                      height: "100%",
-                      objectFit: "contain",
-                      transform: `translate(${translateX}px, ${translateY}px) scale(${scale})`,
-                    }}
-                    onError={() => frame === 0 && console.log('[SceneGroup] ❌ Video error (main content)')}
-                  />
-                )
-              ) : (
-                <Img
-                  src={sceneGroup.imagePath}
-                  style={{
-                    position: "relative",
-                    width: "100%",
-                    height: "100%",
-                    objectFit: "contain",
-                    transform: `translate(${translateX}px, ${translateY}px) scale(${scale})`,
-                  }}
-                  onError={() => frame === 0 && console.log('[SceneGroup] ❌ Image error (main content)')}
-                />
-              )}
+              <MediaLayer
+                src={sceneGroup.imagePath}
+                isVideo={isVideo}
+                video={videoOptions}
+                onError={handleMediaError}
+                style={{
+                  position: "relative",
+                  width: "100%",
+                  height: "100%",
+                  objectFit: "contain",
+                  transform,
+                }}
+              />
             </>
           ) : (
-            /* Cover or Contain mode (single layer) */
-            <>
-              {isVideo ? (
-                shouldLoop ? (
-                  <Loop durationInFrames={videoLoopDuration}>
-                    <OffthreadVideo
-                      src={sceneGroup.imagePath}
-                      muted={true}
-                      playbackRate={playbackRate}
-                      startFrom={sceneGroup.videoStartOffset || 0}
-                      delayRenderTimeoutInMilliseconds={60000}
-                      style={{
-                        width: "100%",
-                        height: "100%",
-                        objectFit: sceneGroup.displayMode === 'contain' ? 'contain' : 'cover',
-                        objectPosition: sceneGroup.displayMode === 'cover'
-                          ? `center ${sceneGroup.coverVerticalPosition ?? 50}%`
-                          : 'center',
-                        transform: `translate(${translateX}px, ${translateY}px) scale(${scale})`,
-                      }}
-                    />
-                  </Loop>
-                ) : (
-                  <OffthreadVideo
-                    src={sceneGroup.imagePath}
-                    muted={true}
-                    playbackRate={playbackRate}
-                    startFrom={sceneGroup.videoStartOffset || 0}
-                    delayRenderTimeoutInMilliseconds={60000}
-                    style={{
-                      width: "100%",
-                      height: "100%",
-                      objectFit: sceneGroup.displayMode === 'contain' ? 'contain' : 'cover',
-                      objectPosition: sceneGroup.displayMode === 'cover'
-                        ? `center ${sceneGroup.coverVerticalPosition ?? 50}%`
-                        : 'center',
-                      transform: `translate(${translateX}px, ${translateY}px) scale(${scale})`,
-                    }}
-                  />
-                )
-              ) : (
-                <Img
-                  src={sceneGroup.imagePath}
-                  style={{
-                    width: "100%",
-                    height: "100%",
-                    objectFit: sceneGroup.displayMode === 'contain' ? 'contain' : 'cover',
-                    objectPosition: sceneGroup.displayMode === 'cover'
-                      ? `center ${sceneGroup.coverVerticalPosition ?? 50}%`
-                      : 'center',
-                    transform: `translate(${translateX}px, ${translateY}px) scale(${scale})`,
-                  }}
-                />
-              )}
-            </>
+            /* Cover or contain mode (single layer) */
+            <MediaLayer
+              src={sceneGroup.imagePath}
+              isVideo={isVideo}
+              video={videoOptions}
+              onError={handleMediaError}
+              style={{
+                width: "100%",
+                height: "100%",
+                objectFit: sceneGroup.displayMode === 'contain' ? 'contain' : 'cover',
+                objectPosition: sceneGroup.displayMode === 'cover'
+                  ? `center ${sceneGroup.coverVerticalPosition ?? 50}%`
+                  : 'center',
+                transform,
+              }}
+            />
           )}
 
           {/* Lyric text overlay (karaoke style) - skip for instrumental groups */}
@@ -387,11 +322,12 @@ export const SceneGroup: React.FC<SceneGroupProps> = ({
                 right: 0,
                 textAlign: "center",
                 color: "white",
-                fontSize: "48px",
+                fontSize: 48,
                 fontWeight: "bold",
+                fontFamily: "system-ui, -apple-system, sans-serif",
                 textShadow: "2px 2px 4px rgba(0,0,0,0.8)",
-                padding: "20px",
-                animation: "fadeIn 0.3s ease-in-out",
+                padding: "0 8%",
+                opacity: lyricOpacity,
               }}
             >
               {activeLyricLine.lyricCleaned}
@@ -415,7 +351,11 @@ export const SceneGroup: React.FC<SceneGroupProps> = ({
           }}
         >
           <div style={{ fontSize: "24px", marginBottom: "20px" }}>
-            Scene Group {sceneGroup.id}
+            {mediaFailed
+              ? "Media could not be loaded"
+              : sceneGroup.combinedLyrics
+                ? "Scene without media"
+                : `Scene Group ${sceneGroup.id}`}
           </div>
           <div style={{ fontSize: "18px", marginBottom: "10px", opacity: 0.8 }}>
             {sceneGroup.combinedLyrics}
