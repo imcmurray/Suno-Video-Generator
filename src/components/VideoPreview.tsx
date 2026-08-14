@@ -1,6 +1,5 @@
 import React, { useState, useMemo, useEffect, useRef, useCallback } from "react";
 import { Player, PlayerRef } from "@remotion/player";
-import { prefetch } from "remotion";
 import { Play, Download, FileVideo, Save, FileArchive, FileText, FileJson } from "lucide-react";
 import { Button } from "./ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "./ui/card";
@@ -42,28 +41,15 @@ export const VideoPreview: React.FC = () => {
   useEffect(() => {
     if (!audioFile) return;
 
-    let cleanup: (() => void) | undefined;
+    // Plain object URL: the <audio> element reads it directly, so there is
+    // nothing for Remotion to prefetch
+    const blobUrl = URL.createObjectURL(audioFile);
+    setAudioUrl(blobUrl);
 
-    const setupAudio = async () => {
-      const blobUrl = URL.createObjectURL(audioFile);
-
-      // Prefetch the audio so Remotion Player can use it
-      const { free, waitUntilDone } = prefetch(blobUrl, {
-        method: "blob-url",
-      });
-
-      await waitUntilDone();
-      setAudioUrl(blobUrl);
-
-      cleanup = () => {
-        free();
-        URL.revokeObjectURL(blobUrl);
-      };
+    return () => {
+      setAudioUrl(null);
+      URL.revokeObjectURL(blobUrl);
     };
-
-    setupAudio();
-
-    return () => cleanup?.();
   }, [audioFile]);
 
   // Sync HTML5 audio with Remotion Player
@@ -99,6 +85,15 @@ export const VideoPreview: React.FC = () => {
       audio.currentTime = currentTime;
     };
 
+    // The composition's audio track is disabled in the preview (see
+    // compositionProps below), so the Player's own mute/volume controls would
+    // otherwise do nothing audible. Mirror them onto the element that plays.
+    const applyVolume = () => {
+      audio.muted = player.isMuted();
+      audio.volume = player.getVolume();
+    };
+    applyVolume();
+
     // Handle frame update for time sync (throttled)
     let lastSyncFrame = 0;
     const handleFrameUpdate = (e: { detail: { frame: number } }) => {
@@ -122,12 +117,16 @@ export const VideoPreview: React.FC = () => {
     player.addEventListener("pause", handlePause);
     player.addEventListener("seeked", handleSeek as any);
     player.addEventListener("frameupdate", handleFrameUpdate as any);
+    player.addEventListener("mutechange", applyVolume);
+    player.addEventListener("volumechange", applyVolume);
 
     return () => {
       player.removeEventListener("play", handlePlay);
       player.removeEventListener("pause", handlePause);
       player.removeEventListener("seeked", handleSeek as any);
       player.removeEventListener("frameupdate", handleFrameUpdate as any);
+      player.removeEventListener("mutechange", applyVolume);
+      player.removeEventListener("volumechange", applyVolume);
     };
   }, [audioUrl, fps, isPlaying]);
 
@@ -136,7 +135,11 @@ export const VideoPreview: React.FC = () => {
   const compositionProps = useMemo<VideoCompositionProps>(
     () => ({
       scenes: project?.scenes ?? [],
-      audioPath: audioUrl,
+      // Preview audio comes from the hidden <audio> element below, which we
+      // keep in sync with the Player. Handing the composition the same track
+      // would play it twice (and the Player's mute would only silence one).
+      // The server render builds its own props with the uploaded audio.
+      audioPath: null,
       sceneGroups: project?.sceneGroups,
       lyricLines: project?.lyricLines,
       useGrouping: project?.useGrouping,
@@ -180,7 +183,7 @@ export const VideoPreview: React.FC = () => {
         <Card>
           <CardHeader>
             <CardTitle>Loading Audio...</CardTitle>
-            <CardDescription>Prefetching audio for playback</CardDescription>
+            <CardDescription>Preparing the audio track for playback</CardDescription>
           </CardHeader>
         </Card>
       </div>
@@ -486,7 +489,6 @@ export const VideoPreview: React.FC = () => {
                   initiallyShowControls={5000}
                   spaceKeyToPlayOrPause={true}
                   autoPlay={false}
-                  initiallyMuted={true}
                   numberOfSharedAudioTags={0}
                 />
               </div>

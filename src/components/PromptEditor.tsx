@@ -5,6 +5,8 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "./ui/
 import { Input } from "./ui/input";
 import { Label } from "./ui/label";
 import { useProject } from "../lib/project-context";
+import { MediaThumbnail } from "./MediaThumbnail";
+import { getActiveMediaType } from "../lib/media-utils";
 import { SceneData, SceneGroup, LyricLine } from "../types";
 import { ImageVariationPicker } from "./ImageVariationPicker";
 import { enhanceAllPromptsWithTheme, enhancePromptWithAI, APIProvider } from "../lib/image-api";
@@ -57,13 +59,7 @@ const SceneEditor: React.FC<SceneEditorProps> = ({
           </div>
           <div className="flex items-center gap-2">
             {scene.imagePath && (
-              <div className="w-16 h-9 rounded overflow-hidden border">
-                <img
-                  src={scene.imagePath}
-                  alt={`Scene ${scene.sequence}`}
-                  className="w-full h-full object-cover"
-                />
-              </div>
+              <MediaThumbnail src={scene.imagePath} className="w-16 h-9" />
             )}
             {isExpanded ? <ChevronUp className="w-5 h-5" /> : <ChevronDown className="w-5 h-5" />}
           </div>
@@ -272,13 +268,11 @@ const SceneGroupEditor: React.FC<SceneGroupEditorProps> = ({
           </div>
           <div className="flex items-center gap-2">
             {group.imagePath && (
-              <div className="w-16 h-9 rounded overflow-hidden border">
-                <img
-                  src={group.imagePath}
-                  alt={`Group ${sequence}`}
-                  className="w-full h-full object-cover"
-                />
-              </div>
+              <MediaThumbnail
+                src={group.imagePath}
+                type={getActiveMediaType(group)}
+                className="w-16 h-9"
+              />
             )}
             {isExpanded ? <ChevronUp className="w-5 h-5" /> : <ChevronDown className="w-5 h-5" />}
           </div>
@@ -424,7 +418,7 @@ const SceneGroupEditor: React.FC<SceneGroupEditorProps> = ({
 };
 
 export const PromptEditor: React.FC<{ onNext: () => void }> = ({ onNext }) => {
-  const { project, updateScene, setProject } = useProject();
+  const { project, updateScene, updateSceneGroups } = useProject();
   const [expandedScenes, setExpandedScenes] = useState<Set<number>>(new Set());
   const [pickerScene, setPickerScene] = useState<SceneData | null>(null);
   const [isEnhancing, setIsEnhancing] = useState(false);
@@ -461,16 +455,9 @@ export const PromptEditor: React.FC<{ onNext: () => void }> = ({ onNext }) => {
   };
 
   const handleUpdateGroup = (groupId: string, updates: Partial<SceneGroup>) => {
-    if (!project.sceneGroups) return;
-
-    const updatedGroups = project.sceneGroups.map((group) =>
-      group.id === groupId ? { ...group, ...updates } : group
+    updateSceneGroups((groups) =>
+      groups.map((group) => (group.id === groupId ? { ...group, ...updates } : group))
     );
-
-    setProject({
-      ...project,
-      sceneGroups: updatedGroups,
-    });
   };
 
   const handleStopEnhancement = () => {
@@ -609,19 +596,16 @@ export const PromptEditor: React.FC<{ onNext: () => void }> = ({ onNext }) => {
 
         console.log(`✓ Batch complete. Accumulated ${Object.keys(allGroupUpdates).length} total prompts.`);
 
-        // Update state after each batch using ALL accumulated updates so far
-        // This shows the AI Enhanced tag progressively while preserving previous updates
-        setProject({
-          ...project,
-          sceneGroups: project.sceneGroups!.map((g, idx) =>
-            allGroupUpdates[idx]
-              ? {
-                  ...g,
-                  ...allGroupUpdates[idx],
-                }
-              : g
-          ),
-        });
+        // Update state after each batch so the AI Enhanced tags appear
+        // progressively. Functional: this runs after awaits, and rebuilding the
+        // group list from the `project` captured at the start of the run would
+        // roll back anything else that changed in the meantime (including media
+        // added or replaced on other steps).
+        updateSceneGroups((groups) =>
+          groups.map((group, idx) =>
+            allGroupUpdates[idx] ? { ...group, ...allGroupUpdates[idx] } : group
+          )
+        );
 
         // Delay between batches (not individual calls)
         if (batchEnd < basicPrompts.length) {

@@ -24,7 +24,7 @@ interface GenerationStatus {
 }
 
 export const ImageGeneration: React.FC<{ onNext: () => void }> = ({ onNext }) => {
-  const { project, updateScene, updateImageProgress, setProject, updateSceneGroups } = useProject();
+  const { project, updateScene, updateImageProgress, updateSceneGroups } = useProject();
   const [isGenerating, setIsGenerating] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
   const isPausedRef = useRef(false); // Use ref for real-time checking in async loop
@@ -443,26 +443,21 @@ export const ImageGeneration: React.FC<{ onNext: () => void }> = ({ onNext }) =>
       console.log('Export result:', result);
 
       if (result.success) {
-        // Mark the current media version as exported
-        if (project && project.sceneGroups) {
-          const updatedGroups = project.sceneGroups.map((g) => {
-            if (g.id === groupId && g.mediaVersions && g.activeMediaId) {
-              const updatedVersions = g.mediaVersions.map((v) => {
-                if (v.id === g.activeMediaId) {
-                  return { ...v, exported: true };
-                }
-                return v;
-              });
-              return { ...g, mediaVersions: updatedVersions };
+        // Mark the current media version as exported (functional - we awaited)
+        updateSceneGroups((groups) =>
+          groups.map((group) => {
+            if (group.id !== groupId || !group.mediaVersions || !group.activeMediaId) {
+              return group;
             }
-            return g;
-          });
 
-          setProject({
-            ...project,
-            sceneGroups: updatedGroups,
-          });
-        }
+            return {
+              ...group,
+              mediaVersions: group.mediaVersions.map((version) =>
+                version.id === group.activeMediaId ? { ...version, exported: true } : version
+              ),
+            };
+          })
+        );
 
         const message = result.error
           ? `${result.error}\n\nFilename: ${result.filename}`
@@ -525,25 +520,19 @@ export const ImageGeneration: React.FC<{ onNext: () => void }> = ({ onNext }) =>
           duration, // Add detected duration
         };
 
-        const updatedGroups = project.sceneGroups.map((g) => {
-          if (g.id === groupId) {
-            const existingVersions = g.mediaVersions || [];
-            const updatedVersions = [...existingVersions, newVersion];
-
-            return {
-              ...g,
-              mediaVersions: updatedVersions,
-              activeMediaId: newVersion.id,
-              imagePath: managedVideoUrl,
-            };
-          }
-          return g;
-        });
-
-        setProject({
-          ...project,
-          sceneGroups: updatedGroups,
-        });
+        // Functional: file import and metadata detection both awaited
+        updateSceneGroups((groups) =>
+          groups.map((group) =>
+            group.id === groupId
+              ? {
+                  ...group,
+                  mediaVersions: [...(group.mediaVersions || []), newVersion],
+                  activeMediaId: newVersion.id,
+                  imagePath: managedVideoUrl,
+                }
+              : group
+          )
+        );
 
         updateStatus(groupId, {
           status: "completed",
@@ -614,17 +603,9 @@ export const ImageGeneration: React.FC<{ onNext: () => void }> = ({ onNext }) =>
     if (!project || !project.sceneGroups || !editedPrompt.trim()) return;
 
     // Update the prompt in the group
-    const updatedGroups = project.sceneGroups.map((g) => {
-      if (g.id === groupId) {
-        return { ...g, prompt: editedPrompt };
-      }
-      return g;
-    });
-
-    setProject({
-      ...project,
-      sceneGroups: updatedGroups,
-    });
+    updateSceneGroups((groups) =>
+      groups.map((group) => (group.id === groupId ? { ...group, prompt: editedPrompt } : group))
+    );
 
     // Cancel edit mode
     setEditingPromptGroupId(null);
@@ -644,8 +625,9 @@ export const ImageGeneration: React.FC<{ onNext: () => void }> = ({ onNext }) =>
       });
 
       if (result.success && (result.imageData || result.imageUrl)) {
-        // Add as a new variation (not replacing original)
-        const group = updatedGroups.find(g => g.id === groupId);
+        // Add as a new variation (not replacing original). Count from the
+        // group as it is now - we awaited the generation.
+        const group = project.sceneGroups?.find((g) => g.id === groupId);
         const imageCount = group?.mediaVersions?.filter(v => v.type === 'image').length || 0;
         const label = imageCount === 0 ? 'Original Image' : `Image v${imageCount + 1}`;
 

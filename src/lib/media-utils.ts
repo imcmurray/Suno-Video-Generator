@@ -3,8 +3,29 @@
  */
 
 import { isValidBlobURL } from './blob-manager';
+import type { SceneGroup } from '../types';
 
 export type MediaOrientation = 'portrait' | 'landscape' | 'square';
+
+/**
+ * Media type of a group's active media.
+ *
+ * Blob URLs carry no extension, so the MediaVersions array is the only
+ * reliable source; the extension check is a fallback for imported paths.
+ */
+export function getActiveMediaType(
+  group: Pick<SceneGroup, 'imagePath' | 'mediaVersions' | 'activeMediaId'>
+): 'image' | 'video' | undefined {
+  if (!group.imagePath) return undefined;
+
+  const active =
+    group.mediaVersions?.find((version) => version.id === group.activeMediaId) ??
+    group.mediaVersions?.find((version) => version.path === group.imagePath);
+
+  if (active) return active.type;
+
+  return /\.(mp4|mov|webm)(\?|$)/i.test(group.imagePath) ? 'video' : 'image';
+}
 
 // Track logged messages to prevent console spam
 const loggedMessages = new Set<string>();

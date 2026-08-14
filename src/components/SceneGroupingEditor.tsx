@@ -53,7 +53,7 @@ export const SceneGroupingEditor: React.FC<SceneGroupingEditorProps> = ({
   onNext,
   onBack,
 }) => {
-  const { project, setProject } = useProject();
+  const { project, patchProject } = useProject();
   const [lyricLines, setLyricLines] = useState<LyricLine[]>([]);
   const [sceneGroups, setSceneGroups] = useState<SceneGroup[]>([]);
   const [selectedLines, setSelectedLines] = useState<Set<string>>(new Set());
@@ -223,12 +223,12 @@ export const SceneGroupingEditor: React.FC<SceneGroupingEditorProps> = ({
     const allGroups = [...sceneGroups, ...gapGroups].sort((a, b) => a.start - b.start);
 
     // Save grouping data to project
-    setProject({
-      ...project,
+    patchProject((prev) => ({
+      ...prev,
       lyricLines,
       sceneGroups: allGroups,
       useGrouping: true,
-    });
+    }));
 
     onNext();
   };
