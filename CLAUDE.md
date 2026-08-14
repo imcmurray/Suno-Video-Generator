@@ -252,7 +252,8 @@ export XAI_API_KEY="xai-xxxxx"
 
 ### Rate Limits
 - OpenAI: Tier-dependent
-- Script includes 2-second delays between requests
+- Web app: bounded concurrency (`src/lib/async-pool.ts`), user-selectable 1-5 parallel requests, default 3
+- Legacy Python scripts: 2-second delay between requests
 - Resume capability if interrupted
 
 ## File Structure
@@ -435,11 +436,15 @@ Videos now loop correctly in final renders using actual video duration:
 
 - **Duration Detection**: `detectVideoDuration()` in `media-utils.ts` reads duration from video metadata
 - **MediaVersion Type**: `duration?: number` field stores detected duration
-- **Loop Calculation**: `videoLoopDuration = Math.ceil(videoDurationSeconds * fps)`
-- **Conditional Looping**: Only loops when `sceneGroup.duration > videoDurationSeconds`
+- **Loop Calculation**: loop length is the clip duration *minus* `videoStartOffset`, in frames
+- **Conditional Looping**: Only loops when the scene outlasts the remaining clip
+- **Start Offset**: `videoStartOffset` is stored in **seconds** and converted to frames for Remotion's `trimBefore`
 - **Detection Timing**: Duration detected when videos are added via `addMediaVersion()` or `handleImportVideo()`
 
 ### AI Enhanced Prompts
+
+**Where it runs**: Step 3 (`PromptEditor`), not project setup - enhancement is
+per scene *group*, and groups don't exist until the user confirms grouping in Step 2.
 
 **Location**: `src/lib/image-api.ts` (`enhancePromptWithAI` function)
 
@@ -450,3 +455,47 @@ Precision visual translator framework for better image prompts:
 - **Rules**: Prefer symbolic/surreal over realistic; color palette serves emotion only
 - **Progressive UI**: Updates after each batch using accumulated `allGroupUpdates` object
 - **Theme Context**: Suno style, genre, and mood appended for consistency across scenes
+
+---
+
+## Architecture Invariants (read before changing these)
+
+### Single Remotion entry point
+`src/remotion/index.tsx` is the only `registerRoot`, pinned via
+`Config.setEntryPoint()` in `remotion.config.ts`. Do not add a second root -
+the CLI silently prefers `src/index.ts` if one exists.
+
+### Timing lives in one place
+`src/remotion/timing.ts` owns FPS, dimensions, the 0.5s transition, the outro
+start time and the total duration. `calculateMetadata` (render) and
+`VideoPreview` (Player) both call it, which is what keeps the preview length and
+the exported file identical. Scene groups are **not** guaranteed to be in
+chronological order - always take `Math.max(...ends)`, never `groups.at(-1).end`.
+
+### State updates from async loops must be functional
+`project` captured in a closure goes stale the moment you `await`. Use
+`patchProject` / `updateSceneGroups` from `project-context`, never
+`setProject({ ...project, ... })` inside a loop - that silently drops every
+update made while the loop was awaiting.
+
+### Server/client contract
+`server/routes/render.ts` Zod schemas mirror `SceneGroup`, `MediaVersion` and
+`LyricLine` in `src/types/index.ts`. If you rename a field in one place, rename
+it in the other or every render request 400s. Schemas use `.passthrough()` so
+extra fields survive.
+
+### Server paths and URLs
+`server/config.ts` is the single source for ports, the public URL, upload/output
+directories and limits. `renderer.ts` writes into `OUTPUTS_DIR`, and the download
+route's path-traversal guard checks against that same constant - they must not drift.
+
+### No per-frame logging in `src/remotion/**`
+Components there run once per rendered frame (thousands of times per video).
+`console.log` in a composition slows renders and floods the render log.
+
+### Verifying a change to the pipeline
+```bash
+npm run typecheck
+npm run build:web
+npm run server            # then POST a job to /api/render and poll /status
+```

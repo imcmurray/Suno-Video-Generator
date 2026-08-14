@@ -58,9 +58,13 @@ Upload your files:
 - **Suno style prompt** (optional) - The prompt you used to generate the song
 
 Configure AI settings:
-- Choose API provider (OpenAI DALL-E 3 or Grok)
-- Enter your API key
+- Choose API provider (OpenAI or Grok) and, for OpenAI, the image model
+- Enter your API key (required to create a project; optional when importing a
+  complete project you only want to re-render)
 - Set base visual style (e.g., "photorealistic, cinematic")
+
+Picking the SRT immediately shows line count, song length, scene count and a
+real cost estimate before you spend anything.
 
 ### 2. Scene Grouping
 
@@ -72,6 +76,8 @@ Organize your lyrics into scene groups:
 ### 3. Edit Prompts
 
 Review and customize AI image prompts for each scene:
+- Run **AI Enhance** once for the whole song (prompts are enhanced per scene
+  group, which is why this happens here rather than during setup)
 - Click any scene to expand and edit
 - Modify prompts to fine-tune visual output
 - See extracted style elements and mood
@@ -80,6 +86,7 @@ Review and customize AI image prompts for each scene:
 ### 4. Generate Images
 
 Queue-based image generation with progress tracking:
+- Runs several requests in parallel (**Parallel requests** selector, default 3 - lower it if your account hits rate limits)
 - Start/pause generation at any time
 - See real-time progress for each scene
 - Retry failed generations
@@ -122,20 +129,30 @@ suno-video-generator/
 │   │   ├── IntroOutroEditor.tsx
 │   │   └── VideoPreview.tsx
 │   ├── remotion/           # Remotion video components
+│   │   ├── index.tsx       # Remotion entry point (registerRoot)
+│   │   ├── timing.ts       # Shared duration math (preview == render)
 │   │   ├── VideoComposition.tsx
-│   │   ├── Scene.tsx       # With Ken Burns effects
+│   │   ├── SceneGroup.tsx  # Media + Ken Burns + lyric overlay
+│   │   ├── Scene.tsx       # Legacy per-scene renderer
 │   │   ├── SongInfoOverlay.tsx
 │   │   └── Outro.tsx
 │   ├── lib/                # Core logic
 │   │   ├── srt-parser.ts
-│   │   ├── image-api.ts
+│   │   ├── scene-grouper.ts
+│   │   ├── image-api.ts    # Provider + model registry
+│   │   ├── async-pool.ts   # Bounded-concurrency helper
+│   │   ├── api.ts          # Render server URL
 │   │   ├── project-context.tsx
 │   │   ├── project-storage.ts
 │   │   └── utils.ts
 │   ├── types/              # TypeScript definitions
 │   ├── App.tsx             # Main application
-│   ├── web.tsx             # Web entry point
-│   └── index.ts            # Remotion entry point
+│   └── web.tsx             # Web entry point
+├── server/                 # Express render server
+│   ├── config.ts           # Ports, URLs, paths, upload limits
+│   ├── routes/render.ts    # Upload + job API
+│   ├── render-queue.ts
+│   └── renderer.ts         # Remotion bundle + renderMedia
 ├── legacy/                 # Original Python scripts
 └── public/
 ```
@@ -151,7 +168,32 @@ export OPENAI_API_KEY="sk-xxxxx"
 export XAI_API_KEY="xai-xxxxx"
 ```
 
-Or enter directly in the web UI (not stored permanently).
+Or enter directly in the web UI. The key is kept in memory for the session only -
+it is never written to disk and never included in saved projects or exports.
+
+### Image Model (OpenAI)
+
+Choose the image model in Step 1:
+
+| Model | Size | Notes |
+|-------|------|-------|
+| `dall-e-3` (default) | 1792x1024 | Widely available, ~$0.08/image |
+| `gpt-image-1` | 1536x1024 | Better prompt adherence, requires a verified OpenAI org |
+
+Grok exposes a single image model, so the selector is hidden for that provider.
+
+### Render Server
+
+The server reads its configuration from the environment:
+
+```bash
+PORT=3002                                  # listen port
+RENDER_SERVER_URL=http://localhost:3002    # URL handed to the browser/renderer
+ALLOWED_ORIGINS=http://localhost:3001      # CORS allow-list (comma separated)
+MAX_UPLOAD_MB=200                          # per-file upload limit
+```
+
+The web app points at `http://localhost:3002` unless `VITE_RENDER_SERVER_URL` is set.
 
 ### Video Settings
 
@@ -245,12 +287,20 @@ Save and restore entire projects for later editing:
 
 ## 📊 Cost Estimation
 
-**OpenAI DALL-E 3:**
-- ~$0.08 per image (HD, 1792x1024)
-- 3-min song (~36 scenes) = $2.88
-- 4-min song (~60 scenes) = $4.80
+Step 1 parses your SRT as soon as you pick it and shows the real numbers:
+lyric line count, song length, scene count, and how many images actually need
+generating after reuse. The estimate updates with the provider/model you choose.
 
-Generation time: ~2-3 minutes per image
+Approximate list prices used for the estimate:
+
+| Provider / model | ~Cost per image |
+|------------------|-----------------|
+| OpenAI `dall-e-3` (HD) | $0.08 |
+| OpenAI `gpt-image-1` (high) | $0.17 |
+| Grok | $0.07 |
+
+Prices change - treat the estimate as a guide, not a quote. Scene grouping and
+chorus reuse typically cut the image count well below the lyric line count.
 
 ## 🛠️ Development
 
@@ -291,7 +341,7 @@ npm run build
 ### Type Checking
 
 ```bash
-npx tsc --noEmit
+npm run typecheck    # web app + render server
 ```
 
 ## 🎨 Customization
