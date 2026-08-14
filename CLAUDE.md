@@ -472,6 +472,13 @@ start time and the total duration. `calculateMetadata` (render) and
 the exported file identical. Scene groups are **not** guaranteed to be in
 chronological order - always take `Math.max(...ends)`, never `groups.at(-1).end`.
 
+### Timeline cells are positioned by time, not packed
+`GroupTimeline` places each cell at `start * pxPerSecond` rather than laying
+them out in flex order. Packing them end to end drifts out of sync with the
+playhead as soon as there is any gap - a song whose first lyric lands at 0:08,
+an instrumental break, the pre-outro buffer - and the strip then points at the
+wrong scene. Gaps are meant to render as gaps.
+
 ### State updates from async loops must be functional
 `project` captured in a closure goes stale the moment you `await`. Use
 `patchProject` / `updateSceneGroups` from `project-context`, never

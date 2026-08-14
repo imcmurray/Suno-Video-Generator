@@ -113,11 +113,15 @@ Configure overlay animations:
 
 ### 7. Preview & Render
 
-Interactive Remotion Player:
-- Preview full video with timeline scrubbing
-- See Ken Burns effects in action
-- Review scene list
-- Export to final MP4 (requires @remotion/renderer setup)
+Interactive Remotion Player, plus a filmstrip timeline:
+- Every scene appears as a cell, as wide as it is long, filled with the media
+  that plays there - so gaps, long shots and scenes still missing media are
+  visible at a glance
+- Click a cell to jump to that scene, or click empty space to jump to that
+  moment; hover for a larger preview with the lyrics and timing
+- Zoom in (up to 16x) when scenes get too thin to tell apart; the view follows
+  the playhead
+- Render to a final file through the render server
 
 ## 🎯 Project Structure
 
