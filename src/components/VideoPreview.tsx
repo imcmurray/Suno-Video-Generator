@@ -7,6 +7,19 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "./ui/
 import { useProject } from "../lib/project-context";
 import { VideoComposition } from "../remotion/VideoComposition";
 import { saveProject, exportImages, exportSRT, exportPrompts, exportCompleteProject } from "../lib/project-storage";
+import { calculateVideoDurationInFrames, FPS } from "../remotion/timing";
+import { renderApi } from "../lib/api";
+import { VideoCompositionProps } from "../types";
+
+/** Trigger the browser download without navigating the app away from the page. */
+const downloadRenderedVideo = (jobId: string) => {
+  const link = document.createElement("a");
+  link.href = renderApi.download(jobId);
+  link.download = `music-video-${jobId}.mov`;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+};
 
 export const VideoPreview: React.FC = () => {
   const { project } = useProject();
@@ -15,10 +28,8 @@ export const VideoPreview: React.FC = () => {
   const [renderJobId, setRenderJobId] = useState<string | null>(null);
   const [renderedVideoJobId, setRenderedVideoJobId] = useState<string | null>(null);
 
-  if (!project || !project.audioFile) return null;
-
-  // FPS constant
-  const fps = 30;
+  const audioFile = project?.audioFile;
+  const fps = FPS;
 
   // Refs for syncing audio with Player
   const playerRef = useRef<PlayerRef>(null);
@@ -29,28 +40,22 @@ export const VideoPreview: React.FC = () => {
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
 
   useEffect(() => {
+    if (!audioFile) return;
+
     let cleanup: (() => void) | undefined;
 
     const setupAudio = async () => {
-      console.log("Setting up audio with prefetch...");
-      console.log("Audio file type:", project.audioFile!.type);
-      console.log("Audio file size:", project.audioFile!.size, "bytes");
-
-      const blobUrl = URL.createObjectURL(project.audioFile!);
-      console.log("✓ Audio blob URL created:", blobUrl);
+      const blobUrl = URL.createObjectURL(audioFile);
 
       // Prefetch the audio so Remotion Player can use it
-      console.log("Prefetching audio for Remotion...");
       const { free, waitUntilDone } = prefetch(blobUrl, {
         method: "blob-url",
       });
 
       await waitUntilDone();
-      console.log("✓ Audio prefetch complete");
       setAudioUrl(blobUrl);
 
       cleanup = () => {
-        console.log("Cleaning up audio resources");
         free();
         URL.revokeObjectURL(blobUrl);
       };
@@ -59,7 +64,7 @@ export const VideoPreview: React.FC = () => {
     setupAudio();
 
     return () => cleanup?.();
-  }, [project.audioFile]);
+  }, [audioFile]);
 
   // Sync HTML5 audio with Remotion Player
   useEffect(() => {
@@ -126,39 +131,47 @@ export const VideoPreview: React.FC = () => {
     };
   }, [audioUrl, fps, isPlaying]);
 
+  // Memoized so the Player isn't handed a new props object on every render,
+  // which would remount the whole composition (and stutter playback).
+  const compositionProps = useMemo<VideoCompositionProps>(
+    () => ({
+      scenes: project?.scenes ?? [],
+      audioPath: audioUrl,
+      sceneGroups: project?.sceneGroups,
+      lyricLines: project?.lyricLines,
+      useGrouping: project?.useGrouping,
+      outroConfig: project?.outroConfig,
+      songInfoConfig: project?.songInfoConfig,
+      sunoStyleText: project?.metadata?.sunoStyleText,
+    }),
+    [
+      project?.scenes,
+      audioUrl,
+      project?.sceneGroups,
+      project?.lyricLines,
+      project?.useGrouping,
+      project?.outroConfig,
+      project?.songInfoConfig,
+      project?.metadata?.sunoStyleText,
+    ]
+  );
+
+  // Same helper the server render uses, so preview length == exported length
+  const durationInFrames = useMemo(
+    () => calculateVideoDurationInFrames(compositionProps),
+    [compositionProps]
+  );
+
+  if (!project || !audioFile) return null;
+
   // Check if using grouping mode
   const usingGrouping = project.useGrouping && project.sceneGroups && project.lyricLines;
 
-  // Sort scene groups by start time to ensure correct ordering for duration calculation
+  // Chronological order for the summary panels below
   const sortedSceneGroups = project.sceneGroups
     ? [...project.sceneGroups].sort((a, b) => a.start - b.start)
     : undefined;
-
-  // Calculate total duration in frames (use sorted groups to get chronologically last group)
-  let totalDurationSeconds = usingGrouping
-    ? (sortedSceneGroups && sortedSceneGroups.length > 0
-        ? sortedSceneGroups[sortedSceneGroups.length - 1].end
-        : 60)
-    : (project.scenes[project.scenes.length - 1]?.end || 60);
-
-  // Add outro duration if enabled (including transition buffer before outro)
-  if (project.outroConfig?.enabled) {
-    const transitionBuffer = 0.5; // Same as transitionDurationSeconds in VideoComposition
-    totalDurationSeconds += transitionBuffer + project.outroConfig.duration;
-  }
-
-  const durationInFrames = Math.floor(totalDurationSeconds * fps);
-
-  const compositionProps = {
-    scenes: project.scenes,
-    audioPath: audioUrl,
-    sceneGroups: project.sceneGroups,
-    lyricLines: project.lyricLines,
-    useGrouping: project.useGrouping,
-    outroConfig: project.outroConfig,
-    songInfoConfig: project.songInfoConfig,
-    sunoStyleText: project.metadata?.sunoStyleText,
-  };
+  const totalDurationSeconds = durationInFrames / fps;
 
   // Show loading message while audio is being prefetched
   if (!audioUrl) {
@@ -310,7 +323,7 @@ export const VideoPreview: React.FC = () => {
 
       // Start render job
       console.log("Starting render job...");
-      const response = await fetch("http://localhost:3002/api/render", {
+      const response = await fetch(renderApi.create(), {
         method: "POST",
         body: formData, // Send as multipart/form-data
       });
@@ -328,7 +341,7 @@ export const VideoPreview: React.FC = () => {
       // Poll for progress
       const pollInterval = setInterval(async () => {
         try {
-          const statusResponse = await fetch(`http://localhost:3002/api/render/${jobId}/status`);
+          const statusResponse = await fetch(renderApi.status(jobId));
           if (!statusResponse.ok) {
             throw new Error("Failed to get render status");
           }
@@ -344,7 +357,7 @@ export const VideoPreview: React.FC = () => {
             setRenderedVideoJobId(jobId);
 
             // Download the video
-            window.location.href = `http://localhost:3002/api/render/${jobId}/download`;
+            downloadRenderedVideo(jobId);
 
             alert("Video rendered successfully! Download started.");
           } else if (statusData.status === "failed") {
@@ -367,7 +380,7 @@ export const VideoPreview: React.FC = () => {
 
   const handleReDownload = () => {
     if (renderedVideoJobId) {
-      window.location.href = `http://localhost:3002/api/render/${renderedVideoJobId}/download`;
+      downloadRenderedVideo(renderedVideoJobId);
     }
   };
 

@@ -155,9 +155,7 @@ export const isValidBlobURL = (url: string) => blobManager.isValidBlobURL(url);
 // HMR (Hot Module Replacement) State Preservation
 // Preserves the blob registry across development file changes
 // This prevents the registry from being cleared when Vite reloads this module
-// @ts-expect-error - Vite HMR API is available in development but not typed in ImportMeta
 if (import.meta.hot) {
-  // @ts-expect-error
   const hot = import.meta.hot;
 
   // Restore registry from previous HMR state if it exists
