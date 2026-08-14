@@ -1,10 +1,11 @@
 import { AbsoluteFill, Audio, Sequence, useVideoConfig } from "remotion";
-import { OutroMediaItem, VideoCompositionProps } from "../types";
+import { OutroMediaItem, SceneGroup as SceneGroupType, VideoCompositionProps } from "../types";
 import { Scene } from "./Scene";
 import { SceneGroup } from "./SceneGroup";
 import { Outro } from "./Outro";
 import { SongInfoOverlay } from "./SongInfoOverlay";
 import { getOutroStartSeconds, TRANSITION_SECONDS } from "./timing";
+import { resolveGroupMediaType } from "../lib/media-utils";
 
 export const VideoComposition = ({
   scenes,
@@ -26,6 +27,9 @@ export const VideoComposition = ({
 
   // Convert seconds to frames
   const secondsToFrames = (seconds: number) => Math.floor(seconds * fps);
+
+  const resolveMediaType = (group: SceneGroupType) =>
+    resolveGroupMediaType(group, sortedSceneGroups);
 
   // Transition duration for crossfades
   const transitionDurationSeconds = TRANSITION_SECONDS;
@@ -75,6 +79,7 @@ export const VideoComposition = ({
                 lyricLines={groupLines}
                 startFrame={startFrame}
                 durationInFrames={durationInFrames}
+                mediaType={resolveMediaType(group)}
               />
             </Sequence>
           );
@@ -137,8 +142,8 @@ export const VideoComposition = ({
           for (const group of sortedSceneGroups) {
             if (group.imagePath && !group.isReusedGroup && !seenPaths.has(group.imagePath)) {
               // Determine media type from mediaVersions
+              const mediaType = resolveMediaType(group) || 'image';
               const activeVersion = group.mediaVersions?.find(v => v.id === group.activeMediaId);
-              const mediaType = activeVersion?.type || 'image';
 
               seenPaths.add(group.imagePath);
               (mediaType === 'video' ? videoItems : imageItems).push({

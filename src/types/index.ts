@@ -120,6 +120,11 @@ export interface SceneGroupProps {
   lyricLines: LyricLine[]; // Lines that belong to this group
   startFrame: number;
   durationInFrames: number;
+  /**
+   * Resolved by the composition, which can see the group a reused scene copies
+   * from. Rendering a video in an <Img> fails to decode and kills the render.
+   */
+  mediaType?: 'image' | 'video';
 }
 
 // Outro/credits configuration

@@ -13,6 +13,13 @@ import { formatClock } from "../lib/utils";
 import { renderApi } from "../lib/api";
 import { VideoCompositionProps } from "../types";
 
+/**
+ * How far picture and sound may drift before the Player is nudged.
+ * Below roughly a third of a second the correction is more distracting than
+ * the drift.
+ */
+const DRIFT_TOLERANCE_SECONDS = 0.35;
+
 /** Trigger the browser download without navigating the app away from the page. */
 const downloadRenderedVideo = (jobId: string) => {
   const link = document.createElement("a");
@@ -36,7 +43,9 @@ export const VideoPreview: React.FC = () => {
   // Refs for syncing audio with Player
   const playerRef = useRef<PlayerRef>(null);
   const audioRef = useRef<HTMLAudioElement>(null);
-  const [isPlaying, setIsPlaying] = useState(false);
+  const isPlayingRef = useRef(false);
+  /** True while we are seeking the Player ourselves, so we ignore the echo. */
+  const correctingRef = useRef(false);
 
   // Create blob URL for audio
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
@@ -55,37 +64,34 @@ export const VideoPreview: React.FC = () => {
     };
   }, [audioFile]);
 
-  // Sync HTML5 audio with Remotion Player
+  // Sync the hidden <audio> element with the Player.
+  //
+  // Deliberately does not depend on isPlaying: the handlers below set it, so
+  // including it would tear down and re-subscribe on every play and pause.
   useEffect(() => {
     const player = playerRef.current;
     const audio = audioRef.current;
 
     if (!player || !audio || !audioUrl) return;
 
-    console.log("[Audio Sync] Setting up audio synchronization");
-
-    // Handle play event
     const handlePlay = () => {
-      console.log("[Audio Sync] Player started playing");
-      setIsPlaying(true);
-      const currentFrame = player.getCurrentFrame();
-      const currentTime = currentFrame / fps;
-      audio.currentTime = currentTime;
-      audio.play().catch(err => console.error("[Audio Sync] Play failed:", err));
+      isPlayingRef.current = true;
+      audio.currentTime = player.getCurrentFrame() / fps;
+      audio.play().catch((err) => console.error("[Audio] Playback was blocked:", err));
     };
 
-    // Handle pause event
     const handlePause = () => {
-      console.log("[Audio Sync] Player paused");
-      setIsPlaying(false);
+      isPlayingRef.current = false;
       audio.pause();
     };
 
-    // Handle seek event
     const handleSeek = (e: { detail: { frame: number } }) => {
-      const currentTime = e.detail.frame / fps;
-      console.log("[Audio Sync] Seeking to:", currentTime.toFixed(2), "seconds");
-      audio.currentTime = currentTime;
+      // Ignore the echo of a seek we issued ourselves to catch up to the audio
+      if (correctingRef.current) {
+        correctingRef.current = false;
+        return;
+      }
+      audio.currentTime = e.detail.frame / fps;
     };
 
     // The composition's audio track is disabled in the preview (see
@@ -97,22 +103,24 @@ export const VideoPreview: React.FC = () => {
     };
     applyVolume();
 
-    // Handle frame update for time sync (throttled)
-    let lastSyncFrame = 0;
+    // Keep picture and sound together.
+    //
+    // The audio element is the master clock: it runs in real time, while the
+    // Player can fall behind on a heavy composition. Pulling the audio back to
+    // the Player's frame (the old behaviour) made the music stutter every
+    // second on a slow scene, so the Player is nudged forward instead.
+    let lastCheckedFrame = 0;
     const handleFrameUpdate = (e: { detail: { frame: number } }) => {
-      // Only sync every 30 frames (1 second) to avoid overhead
-      if (Math.abs(e.detail.frame - lastSyncFrame) > 30) {
-        lastSyncFrame = e.detail.frame;
-        const expectedTime = e.detail.frame / fps;
-        const actualTime = audio.currentTime;
-        const drift = Math.abs(expectedTime - actualTime);
+      if (!isPlayingRef.current) return;
+      if (Math.abs(e.detail.frame - lastCheckedFrame) < fps) return; // check ~1x/second
 
-        // Re-sync if drift exceeds 0.2 seconds
-        if (drift > 0.2 && isPlaying) {
-          console.log("[Audio Sync] Correcting drift:", drift.toFixed(3), "seconds");
-          audio.currentTime = expectedTime;
-        }
-      }
+      lastCheckedFrame = e.detail.frame;
+
+      const drift = audio.currentTime - e.detail.frame / fps;
+      if (Math.abs(drift) < DRIFT_TOLERANCE_SECONDS) return;
+
+      correctingRef.current = true;
+      player.seekTo(Math.round(audio.currentTime * fps));
     };
 
     // Subscribe to Player events
@@ -131,7 +139,7 @@ export const VideoPreview: React.FC = () => {
       player.removeEventListener("mutechange", applyVolume);
       player.removeEventListener("volumechange", applyVolume);
     };
-  }, [audioUrl, fps, isPlaying]);
+  }, [audioUrl, fps]);
 
   // Memoized so the Player isn't handed a new props object on every render,
   // which would remount the whole composition (and stutter playback).
@@ -258,8 +266,6 @@ export const VideoPreview: React.FC = () => {
 
       // Upload media files from sceneGroups
       if (usingGrouping && project.sceneGroups) {
-        console.log("Collecting media files from scene groups...");
-
         for (const group of project.sceneGroups) {
           // Skip reused groups - they'll reference the original group's media
           if (group.isReusedGroup) continue;
@@ -281,7 +287,6 @@ export const VideoPreview: React.FC = () => {
               // Upload with a unique key
               const fileKey = `media_${group.id}`;
               formData.append(fileKey, file);
-              console.log(`Added ${isVideo ? 'video' : 'image'}: ${fileKey} (${filename})`);
             } catch (error) {
               console.error(`Failed to upload media for group ${group.id}:`, error);
             }
@@ -339,13 +344,11 @@ export const VideoPreview: React.FC = () => {
         // Upload QR images if present (convert blob URLs to files)
         if (project.outroConfig.githubQrImage) {
           try {
-            console.log("[Render] Uploading GitHub QR from blob:", project.outroConfig.githubQrImage.substring(0, 50));
             const response = await fetch(project.outroConfig.githubQrImage);
             const blob = await response.blob();
             const file = new File([blob], "qr_github.png", { type: "image/png" });
             formData.append("qr_github", file);
             outroConfigForBackend.githubQrFileKey = "qr_github";
-            console.log("[Render] Added GitHub QR image to upload");
           } catch (error) {
             console.error("[Render] Failed to upload GitHub QR image:", error);
           }
@@ -353,25 +356,21 @@ export const VideoPreview: React.FC = () => {
 
         if (project.outroConfig.bitcoinQrImage) {
           try {
-            console.log("[Render] Uploading Bitcoin QR from blob:", project.outroConfig.bitcoinQrImage.substring(0, 50));
             const response = await fetch(project.outroConfig.bitcoinQrImage);
             const blob = await response.blob();
             const file = new File([blob], "qr_bitcoin.png", { type: "image/png" });
             formData.append("qr_bitcoin", file);
             outroConfigForBackend.bitcoinQrFileKey = "qr_bitcoin";
-            console.log("[Render] Added Bitcoin QR image to upload");
           } catch (error) {
             console.error("[Render] Failed to upload Bitcoin QR image:", error);
           }
         }
 
-        console.log("[Render] outroConfig for backend:", JSON.stringify(outroConfigForBackend));
         formData.append("outroConfig", JSON.stringify(outroConfigForBackend));
       }
 
       // Include song info configuration if enabled
       if (project.songInfoConfig?.enabled) {
-        console.log("[Render] songInfoConfig for backend:", JSON.stringify(project.songInfoConfig));
         formData.append("songInfoConfig", JSON.stringify(project.songInfoConfig));
       }
 

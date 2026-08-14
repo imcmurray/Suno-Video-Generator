@@ -84,6 +84,7 @@ interface MediaLayerProps {
   src: string;
   isVideo: boolean;
   style: React.CSSProperties;
+  onError: () => void;
   /** Video playback options - ignored for images */
   video: {
     playbackRate: number;
@@ -98,9 +99,10 @@ interface MediaLayerProps {
  * One image or video layer. Videos are wrapped in <Loop> only when the scene
  * outlasts the clip, so short clips fill the whole group.
  */
-const MediaLayer: React.FC<MediaLayerProps> = ({ src, isVideo, style, video }) => {
+const MediaLayer: React.FC<MediaLayerProps> = ({ src, isVideo, style, video, onError }) => {
   if (!isVideo) {
-    return <Img src={src} style={style} />;
+    // Without onError, Remotion retries and then cancels the render
+    return <Img src={src} style={style} onError={onError} />;
   }
 
   const element = (
@@ -111,6 +113,7 @@ const MediaLayer: React.FC<MediaLayerProps> = ({ src, isVideo, style, video }) =
       trimBefore={video.trimBefore}
       delayRenderTimeoutInMilliseconds={60000}
       style={style}
+      onError={onError}
     />
   );
 
@@ -125,7 +128,11 @@ export const SceneGroup: React.FC<SceneGroupProps> = ({
   sceneGroup,
   lyricLines,
   durationInFrames,
+  mediaType,
 }) => {
+  // Media that will not decode: keep the composition alive and show the
+  // placeholder instead of letting Remotion cancel the whole render
+  const [mediaFailed, setMediaFailed] = React.useState(false);
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
 
@@ -180,8 +187,9 @@ export const SceneGroup: React.FC<SceneGroupProps> = ({
     { extrapolateRight: "clamp" }
   );
 
-  // Check if the media is a video file using MediaVersions metadata
-  const isVideo = getMediaType(sceneGroup) === 'video';
+  // The composition resolves this (it can see the group a reused scene copies
+  // from); fall back to local detection for legacy callers
+  const isVideo = (mediaType ?? getMediaType(sceneGroup)) === 'video';
 
   // Get the active media version for video metadata
   const activeVersion = isVideo && sceneGroup.activeMediaId && sceneGroup.mediaVersions
@@ -230,6 +238,14 @@ export const SceneGroup: React.FC<SceneGroupProps> = ({
       )
     : 0;
 
+  const handleMediaError = React.useCallback(() => {
+    console.warn(
+      `[SceneGroup] Media for scene ${sceneGroup.id.slice(0, 8)} could not be decoded:`,
+      sceneGroup.imagePath?.slice(0, 60)
+    );
+    setMediaFailed(true);
+  }, [sceneGroup.id, sceneGroup.imagePath]);
+
   const transform = `translate(${translateX}px, ${translateY}px) scale(${scale})`;
   const isContainBlur = sceneGroup.displayMode === 'contain-blur';
 
@@ -242,7 +258,7 @@ export const SceneGroup: React.FC<SceneGroupProps> = ({
         opacity,
       }}
     >
-      {isValidMediaPath(sceneGroup.imagePath) ? (
+      {isValidMediaPath(sceneGroup.imagePath) && !mediaFailed ? (
         <>
           {isContainBlur ? (
             <>
@@ -251,6 +267,7 @@ export const SceneGroup: React.FC<SceneGroupProps> = ({
                 src={sceneGroup.imagePath}
                 isVideo={isVideo}
                 video={videoOptions}
+                onError={handleMediaError}
                 style={{
                   position: "absolute",
                   width: "100%",
@@ -266,6 +283,7 @@ export const SceneGroup: React.FC<SceneGroupProps> = ({
                 src={sceneGroup.imagePath}
                 isVideo={isVideo}
                 video={videoOptions}
+                onError={handleMediaError}
                 style={{
                   position: "relative",
                   width: "100%",
@@ -281,6 +299,7 @@ export const SceneGroup: React.FC<SceneGroupProps> = ({
               src={sceneGroup.imagePath}
               isVideo={isVideo}
               video={videoOptions}
+              onError={handleMediaError}
               style={{
                 width: "100%",
                 height: "100%",
@@ -332,7 +351,11 @@ export const SceneGroup: React.FC<SceneGroupProps> = ({
           }}
         >
           <div style={{ fontSize: "24px", marginBottom: "20px" }}>
-            {sceneGroup.combinedLyrics ? "Scene without media" : `Scene Group ${sceneGroup.id}`}
+            {mediaFailed
+              ? "Media could not be loaded"
+              : sceneGroup.combinedLyrics
+                ? "Scene without media"
+                : `Scene Group ${sceneGroup.id}`}
           </div>
           <div style={{ fontSize: "18px", marginBottom: "10px", opacity: 0.8 }}>
             {sceneGroup.combinedLyrics}
