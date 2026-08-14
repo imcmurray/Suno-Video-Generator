@@ -530,7 +530,6 @@ export const PromptEditor: React.FC<{ onNext: () => void }> = ({ onNext }) => {
       const BATCH_DELAY_MS = 500; // Delay between batches
 
       // Import once outside the loop
-      const { enhancePromptWithAI } = await import("../lib/image-api");
 
       let successCount = 0;
       let fallbackCount = 0;

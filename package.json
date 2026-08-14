@@ -9,6 +9,7 @@
     "server": "tsx watch server/index.ts",
     "build": "remotion render",
     "build:web": "vite build",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p server/tsconfig.json",
     "upgrade": "remotion upgrade",
     "preview": "remotion preview"
   },

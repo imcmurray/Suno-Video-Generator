@@ -35,6 +35,7 @@ export async function saveProject(project: ProjectState): Promise<void> {
       activeMediaId: group.activeMediaId,
     })),
     apiProvider: project.apiProvider,
+    imageModel: project.imageModel,
     imageGenerationProgress: project.imageGenerationProgress,
     // Save outro config (without blob URLs)
     outroConfig: project.outroConfig ? {
@@ -203,9 +204,14 @@ export function exportPrompts(project: ProjectState): void {
 }
 
 /**
- * Load project from JSON file
+ * Load project from JSON file.
+ *
+ * The extra index signature covers older/alternate export shapes (e.g. the
+ * `groups` array written by exportPrompts) that the importer normalizes.
  */
-export async function loadProject(file: File): Promise<Partial<ProjectState>> {
+export async function loadProject(
+  file: File
+): Promise<Partial<ProjectState> & Record<string, any>> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
 
@@ -248,6 +254,7 @@ export async function exportCompleteProject(project: ProjectState): Promise<void
       })),
     })),
     apiProvider: project.apiProvider,
+    imageModel: project.imageModel,
     imageGenerationProgress: project.imageGenerationProgress,
     // Save outro config (QR image paths will be set from manifest)
     outroConfig: project.outroConfig ? {
