@@ -87,16 +87,17 @@ export interface ProjectData {
   songInfoConfig?: SongInfoConfig; // Song info overlay configuration
 }
 
-export interface VideoCompositionProps {
+// Type alias (not interface) so it satisfies Remotion's Record<string, unknown> props constraint
+export type VideoCompositionProps = {
   scenes: SceneData[];
-  audioPath: string;
+  audioPath: string | null;
   sceneGroups?: SceneGroup[]; // New: use groups if available
   lyricLines?: LyricLine[]; // New: needed to display lyrics within groups
   useGrouping?: boolean; // Flag to use new grouping system
   outroConfig?: OutroConfig; // Outro/credits configuration
   songInfoConfig?: SongInfoConfig; // Song info overlay configuration
   sunoStyleText?: string; // Fallback style text from metadata
-}
+};
 
 export interface SceneProps {
   scene: SceneData;
@@ -125,6 +126,7 @@ export interface OutroConfig {
 export interface OutroMediaItem {
   path: string;
   type: 'image' | 'video';
+  duration?: number; // Source clip length in seconds (used to loop videos correctly)
 }
 
 export interface OutroProps {

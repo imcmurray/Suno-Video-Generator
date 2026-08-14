@@ -1,9 +1,10 @@
 import { AbsoluteFill, Audio, Sequence, useVideoConfig } from "remotion";
-import { VideoCompositionProps } from "../types";
+import { OutroMediaItem, VideoCompositionProps } from "../types";
 import { Scene } from "./Scene";
 import { SceneGroup } from "./SceneGroup";
 import { Outro } from "./Outro";
 import { SongInfoOverlay } from "./SongInfoOverlay";
+import { getOutroStartSeconds, TRANSITION_SECONDS } from "./timing";
 
 export const VideoComposition = ({
   scenes,
@@ -23,42 +24,23 @@ export const VideoComposition = ({
     ? [...sceneGroups].sort((a, b) => a.start - b.start)
     : undefined;
 
-  // Log when VideoComposition mounts/renders
-  console.log('[VideoComposition] 🎥 Component rendering:', {
-    useGrouping,
-    sceneGroupsCount: sortedSceneGroups?.length,
-    scenesCount: scenes?.length,
-    hasAudio: !!audioPath,
-    outroEnabled: outroConfig?.enabled,
-  });
-
   // Convert seconds to frames
   const secondsToFrames = (seconds: number) => Math.floor(seconds * fps);
 
-  // Transition duration for crossfades (0.5 seconds)
-  const transitionDurationSeconds = 0.5;
+  // Transition duration for crossfades
+  const transitionDurationSeconds = TRANSITION_SECONDS;
   const transitionDurationFrames = secondsToFrames(transitionDurationSeconds);
-
-  // Debug audio
-  console.log("VideoComposition audioPath:", audioPath || "MISSING");
 
   return (
     <AbsoluteFill style={{ backgroundColor: "black" }}>
       {/* Audio track - Audio component works in both Player preview and final render */}
-      {audioPath && (
-        <>
-          <Audio src={audioPath} volume={1} />
-          {console.log("✓ Audio component rendered with src:", audioPath)}
-        </>
-      )}
-      {!audioPath && console.error("✗ No audioPath provided to VideoComposition")}
+      {audioPath && <Audio src={audioPath} volume={1} />}
 
       {/* Render scenes or scene groups based on mode */}
       {useGrouping && sortedSceneGroups && lyricLines ? (
         // Render scene groups with time-synchronized lyrics
         sortedSceneGroups.map((group, index) => {
           const isFirstGroup = index === 0;
-          const isLastGroup = index === sortedSceneGroups.length - 1;
 
           // Filter lyric lines that belong to this group
           const groupLines = lyricLines.filter((line) =>
@@ -101,7 +83,6 @@ export const VideoComposition = ({
         // Legacy mode: Render individual scenes
         scenes.map((scene, index) => {
           const isFirstScene = index === 0;
-          const isLastScene = index === scenes.length - 1;
 
           // Calculate start frame with overlap (start earlier except for first scene)
           const startFrame = isFirstScene
@@ -138,19 +119,18 @@ export const VideoComposition = ({
 
       {/* Outro/Credits Sequence */}
       {outroConfig?.enabled && (() => {
-        // Calculate outro start time (after last scene/group ends + transition buffer)
-        // Add transition buffer so the last group's video has time to complete/fade
-        const lastEndTime = useGrouping && sortedSceneGroups && sortedSceneGroups.length > 0
-          ? sortedSceneGroups[sortedSceneGroups.length - 1].end
-          : scenes[scenes.length - 1]?.end || 0;
-
-        // Start outro after transition buffer to allow last scene to complete
-        const outroStartFrame = secondsToFrames(lastEndTime + transitionDurationSeconds);
+        // Start the outro once the last scene has faded out (shared with
+        // calculateMetadata so the composition is long enough to hold it)
+        const outroStartFrame = secondsToFrames(
+          getOutroStartSeconds({ scenes, audioPath, sceneGroups, useGrouping, outroConfig })
+        );
         const outroDurationFrames = secondsToFrames(outroConfig.duration);
 
-        // Collect unique VIDEO items from scene groups (excluding reused groups)
-        // Only videos are shown in the outro grid
-        const mediaItems: { path: string; type: 'image' | 'video' }[] = [];
+        // Collect unique media from scene groups (excluding reused groups).
+        // Videos are preferred for the showcase grid; if the project is
+        // images-only, show the images so the outro is never an empty grid.
+        const videoItems: OutroMediaItem[] = [];
+        const imageItems: OutroMediaItem[] = [];
         const seenPaths = new Set<string>();
 
         if (sortedSceneGroups) {
@@ -160,23 +140,17 @@ export const VideoComposition = ({
               const activeVersion = group.mediaVersions?.find(v => v.id === group.activeMediaId);
               const mediaType = activeVersion?.type || 'image';
 
-              // Only include videos in the outro
-              if (mediaType === 'video') {
-                seenPaths.add(group.imagePath);
-                mediaItems.push({
-                  path: group.imagePath,
-                  type: mediaType,
-                });
-              }
+              seenPaths.add(group.imagePath);
+              (mediaType === 'video' ? videoItems : imageItems).push({
+                path: group.imagePath,
+                type: mediaType,
+                duration: activeVersion?.duration,
+              });
             }
           }
         }
 
-        console.log('[VideoComposition] 🎬 Outro enabled:', {
-          outroStartFrame,
-          outroDurationFrames,
-          videoCount: mediaItems.length,
-        });
+        const mediaItems = videoItems.length > 0 ? videoItems : imageItems;
 
         return (
           <Sequence
