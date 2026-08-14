@@ -1,15 +1,22 @@
 import express from "express";
 import cors from "cors";
-import path from "path";
+import fs from "fs";
 import { initializeBundle, processRenderQueue } from "./renderer";
 import renderRoutes from "./routes/render";
+import { ALLOWED_ORIGINS, OUTPUTS_DIR, PORT, PUBLIC_URL, UPLOADS_DIR } from "./config";
 
 const app = express();
-const PORT = process.env.PORT || 3002;
+
+// Make sure the directories we read/write exist before anything touches them
+for (const dir of [UPLOADS_DIR, OUTPUTS_DIR]) {
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+}
 
 // Middleware
 app.use(cors({
-  origin: "http://localhost:3001", // Vite dev server
+  origin: ALLOWED_ORIGINS,
   credentials: true,
   methods: ['GET', 'POST', 'OPTIONS'], // Explicitly allow these methods
   allowedHeaders: ['Content-Type'], // Allow Content-Type header
@@ -19,7 +26,7 @@ app.use(express.json({ limit: "100mb" })); // Support large audio files as data 
 app.use(express.urlencoded({ extended: true, limit: "100mb" }));
 
 // Serve uploaded files with optimized settings for video streaming
-app.use("/uploads", express.static(path.join(__dirname, "uploads"), {
+app.use("/uploads", express.static(UPLOADS_DIR, {
   maxAge: 0, // Disable caching to prevent stale files during render
   etag: false, // Disable etag for better streaming performance
   lastModified: true, // Keep last modified headers
@@ -50,9 +57,10 @@ async function startServer() {
 
     // Start Express server
     app.listen(PORT, () => {
-      console.log(`\n✓ Render server running on http://localhost:${PORT}`);
-      console.log(`✓ Health check: http://localhost:${PORT}/health`);
-      console.log(`✓ API endpoint: http://localhost:${PORT}/api/render\n`);
+      console.log(`\n✓ Render server running on ${PUBLIC_URL}`);
+      console.log(`✓ Health check: ${PUBLIC_URL}/health`);
+      console.log(`✓ API endpoint: ${PUBLIC_URL}/api/render`);
+      console.log(`✓ Allowed origins: ${ALLOWED_ORIGINS.join(", ")}\n`);
     });
   } catch (error) {
     console.error("Failed to start render server:", error);

@@ -3,6 +3,7 @@ import { renderMedia, selectComposition } from "@remotion/renderer";
 import path from "path";
 import fs from "fs";
 import { renderQueue, RenderJobInput } from "./render-queue";
+import { OUTPUTS_DIR } from "./config";
 
 let cachedBundleLocation: string | null = null;
 
@@ -25,6 +26,32 @@ export async function initializeBundle(): Promise<void> {
 
   cachedBundleLocation = bundleLocation;
   console.log("✓ Remotion project bundled successfully:", bundleLocation);
+}
+
+/**
+ * Remove the files this job uploaded (audio + per-scene media).
+ * They are only needed while the render is running; leaving them behind
+ * grows server/uploads by hundreds of MB per render.
+ */
+function cleanupJobUploads(input: RenderJobInput): void {
+  const paths = new Set<string>(input.metadata?._uploadedFilePaths ?? []);
+  if (input.metadata?._tempAudioFilePath) {
+    paths.add(input.metadata._tempAudioFilePath);
+  }
+
+  for (const filePath of paths) {
+    try {
+      if (fs.existsSync(filePath)) {
+        fs.unlinkSync(filePath);
+      }
+    } catch (cleanupError) {
+      console.error(`Failed to clean up upload ${filePath}:`, cleanupError);
+    }
+  }
+
+  if (paths.size > 0) {
+    console.log(`Cleaned up ${paths.size} uploaded file(s)`);
+  }
 }
 
 /**
@@ -61,7 +88,10 @@ export async function renderVideo(
     console.log(`Duration: ${composition.durationInFrames} frames at ${composition.fps}fps`);
 
     // Output path (MOV format required for PCM lossless audio)
-    const outputPath = path.join(__dirname, "outputs", `${jobId}.mov`);
+    if (!fs.existsSync(OUTPUTS_DIR)) {
+      fs.mkdirSync(OUTPUTS_DIR, { recursive: true });
+    }
+    const outputPath = path.join(OUTPUTS_DIR, `${jobId}.mov`);
 
     // Render the video
     await renderMedia({
@@ -97,36 +127,14 @@ export async function renderVideo(
     renderQueue.markJobAsCompleted(jobId, outputPath);
     console.log(`✓ Video rendered successfully (MOV + PCM lossless): ${outputPath}`);
 
-    // Clean up temporary audio file
-    const tempFilePath = input.metadata?._tempAudioFilePath;
-    if (tempFilePath) {
-      try {
-        if (fs.existsSync(tempFilePath)) {
-          fs.unlinkSync(tempFilePath);
-          console.log(`Cleaned up temp audio file: ${tempFilePath}`);
-        }
-      } catch (cleanupError) {
-        console.error(`Failed to clean up temp audio file:`, cleanupError);
-      }
-    }
+    cleanupJobUploads(input);
 
     return outputPath;
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : String(error);
     renderQueue.markJobAsFailed(jobId, errorMessage);
 
-    // Clean up temporary audio file even on error
-    const tempFilePath = input.metadata?._tempAudioFilePath;
-    if (tempFilePath) {
-      try {
-        if (fs.existsSync(tempFilePath)) {
-          fs.unlinkSync(tempFilePath);
-          console.log(`Cleaned up temp audio file after error: ${tempFilePath}`);
-        }
-      } catch (cleanupError) {
-        console.error(`Failed to clean up temp audio file:`, cleanupError);
-      }
-    }
+    cleanupJobUploads(input);
 
     throw error;
   }

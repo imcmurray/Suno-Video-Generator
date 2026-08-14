@@ -17,7 +17,11 @@ export interface RenderJobInput {
   sceneGroups?: any[];
   lyricLines?: any[];
   useGrouping?: boolean;
-  metadata: any;
+  metadata: {
+    _tempAudioFilePath?: string;
+    _uploadedFilePaths?: string[];
+    [key: string]: unknown;
+  };
   outroConfig?: {
     enabled: boolean;
     duration: number;

@@ -5,6 +5,7 @@ import path from "path";
 import fs from "fs";
 import crypto from "crypto";
 import { z } from "zod";
+import { MAX_UPLOAD_BYTES, OUTPUTS_DIR, PUBLIC_URL, UPLOADS_DIR } from "../config";
 
 // ============================================================================
 // FILE TYPE VALIDATION - Strict whitelist for security
@@ -35,34 +36,43 @@ const MediaVersionSchema = z.object({
   id: z.string(),
   path: z.string(),
   type: z.enum(['image', 'video']),
-  isActive: z.boolean(),
+  label: z.string().optional(),
+  createdAt: z.number().optional(),
+  quality: z.enum(['SD', 'HD']).optional(),
+  exported: z.boolean().optional(),
+  fps: z.number().optional(),
   duration: z.number().optional(),
-});
+}).passthrough(); // Shape must stay in sync with MediaVersion in src/types
 
 const SceneGroupSchema = z.object({
   id: z.string(),
-  name: z.string().optional(),
   start: z.number(),
   end: z.number(),
   duration: z.number(),
+  lyricLineIds: z.array(z.string()).optional(),
+  combinedLyrics: z.string().optional(),
+  filename: z.string().optional(),
   imagePath: z.string().optional(),
   mediaVersions: z.array(MediaVersionSchema).optional(),
   mediaFileKey: z.string().optional(),
   activeMediaId: z.string().optional(),
   isReusedGroup: z.boolean().optional(),
   originalGroupId: z.string().optional(),
+  isInstrumental: z.boolean().optional(),
   displayMode: z.string().optional(),
   kenBurnsPreset: z.string().optional(),
   coverVerticalPosition: z.number().optional(),
+  videoStartOffset: z.number().optional(),
 }).passthrough(); // Allow additional fields
 
 const LyricLineSchema = z.object({
   id: z.string(),
-  text: z.string(),
   start: z.number(),
   end: z.number(),
-  groupId: z.string().optional(),
-}).passthrough();
+  lyric: z.string().optional(),
+  lyricCleaned: z.string().optional(),
+  assignedGroupId: z.string().optional(),
+}).passthrough(); // Shape must stay in sync with LyricLine in src/types
 
 const SceneSchema = z.object({
   lyric: z.string().optional(),
@@ -127,14 +137,14 @@ const cleanupUploadedFiles = (files: Express.Multer.File[] | undefined) => {
   }
 };
 
-// Output directory for path traversal protection
-const OUTPUT_DIR = path.resolve(__dirname, '../output');
+// Output directory for path traversal protection (must match renderer.ts)
+const OUTPUT_DIR = OUTPUTS_DIR;
 
 const router = Router();
 
 // Configure multer for file uploads with extension preservation
 const storage = multer.diskStorage({
-  destination: path.join(__dirname, "../uploads"),
+  destination: UPLOADS_DIR,
   filename: (req, file, cb) => {
     // Extract and sanitize extension (force lowercase for consistency)
     const ext = path.extname(file.originalname).toLowerCase();
@@ -148,14 +158,13 @@ const upload = multer({
   storage: storage,
   fileFilter: fileFilter, // Strict file type validation
   limits: {
-    fileSize: 100 * 1024 * 1024, // 100MB max
+    fileSize: MAX_UPLOAD_BYTES,
   },
 });
 
 // Ensure uploads directory exists
-const uploadsDir = path.join(__dirname, "../uploads");
-if (!fs.existsSync(uploadsDir)) {
-  fs.mkdirSync(uploadsDir, { recursive: true });
+if (!fs.existsSync(UPLOADS_DIR)) {
+  fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 }
 
 /**
@@ -180,7 +189,7 @@ router.post("/render", upload.any(), async (req: Request, res: Response) => {
     const fileUrlMap = new Map<string, string>();
     files.forEach(file => {
       const filename = path.basename(file.path);
-      const url = `http://localhost:3002/uploads/${filename}`;
+      const url = `${PUBLIC_URL}/uploads/${filename}`;
       fileUrlMap.set(file.fieldname, url);
       console.log(`Uploaded file: ${file.fieldname} -> ${url}`);
     });
@@ -318,7 +327,7 @@ router.post("/render", upload.any(), async (req: Request, res: Response) => {
         sceneGroups: groupsWithUrls,
         lyricLines: parsedLines,
         useGrouping: true,
-        audioPath: `http://localhost:3002/uploads/${path.basename(audioFile.path)}`,
+        audioPath: `${PUBLIC_URL}/uploads/${path.basename(audioFile.path)}`,
         outroConfig: parsedOutroConfig,
         songInfoConfig: parsedSongInfoConfig,
       };
@@ -346,7 +355,7 @@ router.post("/render", upload.any(), async (req: Request, res: Response) => {
 
       inputProps = {
         scenes: parsedScenes,
-        audioPath: `http://localhost:3002/uploads/${path.basename(audioFile.path)}`,
+        audioPath: `${PUBLIC_URL}/uploads/${path.basename(audioFile.path)}`,
         outroConfig: parsedOutroConfig,
         songInfoConfig: parsedSongInfoConfig,
       };
@@ -365,6 +374,8 @@ router.post("/render", upload.any(), async (req: Request, res: Response) => {
       metadata: {
         ...parsedMetadata,
         _tempAudioFilePath: audioFile.path, // Store original path for cleanup
+        // Every file this job uploaded, so the renderer can clean them all up
+        _uploadedFilePaths: files.map((f) => f.path),
       },
     };
 
