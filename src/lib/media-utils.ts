@@ -27,6 +27,26 @@ export function getActiveMediaType(
   return /\.(mp4|mov|webm)(\?|$)/i.test(group.imagePath) ? 'video' : 'image';
 }
 
+/**
+ * Best still to show for a group in a list or strip.
+ *
+ * Prefers an image version when one exists: it is the frame the video was
+ * animated from, and a page full of <video> elements is far heavier than the
+ * same number of images.
+ */
+export function getThumbnailSource(
+  group: Pick<SceneGroup, 'imagePath' | 'mediaVersions' | 'activeMediaId'>
+): { src?: string; type?: 'image' | 'video' } {
+  if (!group.imagePath) return {};
+
+  const stillVersion = group.mediaVersions?.find((version) => version.type === 'image');
+  if (stillVersion?.path) {
+    return { src: stillVersion.path, type: 'image' };
+  }
+
+  return { src: group.imagePath, type: getActiveMediaType(group) };
+}
+
 // Track logged messages to prevent console spam
 const loggedMessages = new Set<string>();
 

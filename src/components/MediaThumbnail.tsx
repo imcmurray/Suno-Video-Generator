@@ -13,6 +13,11 @@ interface MediaThumbnailProps {
   type?: "image" | "video";
   /** Box size, e.g. "w-16 h-9" */
   className?: string;
+  /**
+   * Load immediately instead of lazily. Use where the thumbnail appears in
+   * response to an action (a hover preview), so it isn't briefly blank.
+   */
+  priority?: boolean;
 }
 
 type Attempt = "primary" | "fallback" | "failed";
@@ -39,7 +44,12 @@ const logFailureOnce = (src: string) => {
  * Deliberately decorative (empty alt): every caller names the scene next to
  * this, and an empty alt means a failed load can never spill clipped text.
  */
-export const MediaThumbnail: React.FC<MediaThumbnailProps> = ({ src, type, className }) => {
+export const MediaThumbnail: React.FC<MediaThumbnailProps> = ({
+  src,
+  type,
+  className,
+  priority = false,
+}) => {
   const [attempt, setAttempt] = useState<Attempt>("primary");
 
   // A new source deserves a fresh attempt
@@ -97,7 +107,7 @@ export const MediaThumbnail: React.FC<MediaThumbnailProps> = ({ src, type, class
           key={`img-${attempt}`}
           src={src}
           alt=""
-          loading="lazy"
+          loading={priority ? "eager" : "lazy"}
           className="h-full w-full object-cover"
           onError={onError}
         />

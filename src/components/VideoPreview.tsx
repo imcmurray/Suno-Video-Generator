@@ -6,7 +6,10 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "./ui/
 import { useProject } from "../lib/project-context";
 import { VideoComposition } from "../remotion/VideoComposition";
 import { saveProject, exportImages, exportSRT, exportPrompts, exportCompleteProject } from "../lib/project-storage";
-import { calculateVideoDurationInFrames, FPS } from "../remotion/timing";
+import { calculateVideoDurationInFrames, getOutroStartSeconds, FPS } from "../remotion/timing";
+import { GroupTimeline, TimelineSegment } from "./GroupTimeline";
+import { getThumbnailSource } from "../lib/media-utils";
+import { formatClock } from "../lib/utils";
 import { renderApi } from "../lib/api";
 import { VideoCompositionProps } from "../types";
 
@@ -175,6 +178,54 @@ export const VideoPreview: React.FC = () => {
     ? [...project.sceneGroups].sort((a, b) => a.start - b.start)
     : undefined;
   const totalDurationSeconds = durationInFrames / fps;
+
+  const timelineSegments: TimelineSegment[] = (() => {
+    const scenes: TimelineSegment[] =
+      usingGrouping && sortedSceneGroups
+        ? sortedSceneGroups.map((group, index) => {
+            const { src, type } = getThumbnailSource(group);
+            return {
+              id: group.id,
+              index: index + 1,
+              start: group.start,
+              end: group.end,
+              duration: group.duration,
+              label:
+                group.combinedLyrics ||
+                (group.isInstrumental ? "Instrumental break" : "No lyrics"),
+              src,
+              mediaType: type,
+              kind: group.isInstrumental ? "instrumental" : "scene",
+              reused: group.isReusedGroup,
+            };
+          })
+        : project.scenes.map((scene) => ({
+            id: String(scene.sequence),
+            index: scene.sequence,
+            start: scene.start,
+            end: scene.end,
+            duration: scene.duration,
+            label: scene.lyricCleaned || scene.lyric,
+            src: scene.imagePath,
+            kind: "scene",
+          }));
+
+    if (!project.outroConfig?.enabled) return scenes;
+
+    const outroStart = getOutroStartSeconds(compositionProps);
+    return [
+      ...scenes,
+      {
+        id: "outro",
+        index: 0,
+        start: outroStart,
+        end: outroStart + project.outroConfig.duration,
+        duration: project.outroConfig.duration,
+        label: "Credits and video showcase",
+        kind: "outro",
+      },
+    ];
+  })();
 
   // Show loading message while audio is being prefetched
   if (!audioUrl) {
@@ -503,60 +554,12 @@ export const VideoPreview: React.FC = () => {
                 />
               )}
 
-              {/* Scene/Group Timeline */}
-              <div className="mt-4 space-y-2">
-                <p className="text-sm font-medium">
-                  {usingGrouping ? "Group Timeline" : "Scene Timeline"}
-                </p>
-                <div className="flex gap-1 h-8 bg-muted rounded overflow-hidden">
-                  {usingGrouping && sortedSceneGroups ? (
-                    sortedSceneGroups.map((group, index) => {
-                      const widthPercent =
-                        (group.duration / totalDurationSeconds) * 100;
-                      return (
-                        <div
-                          key={group.id}
-                          className="bg-primary hover:bg-primary/80 transition-colors cursor-pointer relative group"
-                          style={{ width: `${widthPercent}%` }}
-                          title={group.combinedLyrics}
-                        >
-                          <div className="absolute inset-0 flex items-center justify-center">
-                            <span className="text-xs text-primary-foreground font-medium opacity-0 group-hover:opacity-100">
-                              {index + 1}
-                            </span>
-                          </div>
-                        </div>
-                      );
-                    })
-                  ) : (
-                    project.scenes.map((scene) => {
-                      const widthPercent =
-                        (scene.duration / totalDurationSeconds) * 100;
-                      return (
-                        <div
-                          key={scene.sequence}
-                          className="bg-primary hover:bg-primary/80 transition-colors cursor-pointer relative group"
-                          style={{ width: `${widthPercent}%` }}
-                          title={scene.lyricCleaned}
-                        >
-                          <div className="absolute inset-0 flex items-center justify-center">
-                            <span className="text-xs text-primary-foreground font-medium opacity-0 group-hover:opacity-100">
-                              {scene.sequence}
-                            </span>
-                          </div>
-                        </div>
-                      );
-                    })
-                  )}
-                </div>
-                <div className="flex justify-between text-xs text-muted-foreground">
-                  <span>0:00</span>
-                  <span>
-                    {Math.floor(totalDurationSeconds / 60)}:
-                    {String(Math.floor(totalDurationSeconds % 60)).padStart(2, "0")}
-                  </span>
-                </div>
-              </div>
+              <GroupTimeline
+                segments={timelineSegments}
+                totalDuration={totalDurationSeconds}
+                fps={fps}
+                playerRef={playerRef}
+              />
             </CardContent>
           </Card>
         </div>
@@ -581,9 +584,8 @@ export const VideoPreview: React.FC = () => {
               </div>
               <div>
                 <p className="text-sm text-muted-foreground">Duration</p>
-                <p className="text-lg font-semibold">
-                  {Math.floor(totalDurationSeconds / 60)}:
-                  {String(Math.floor(totalDurationSeconds % 60)).padStart(2, "0")}
+                <p className="text-lg font-semibold tabular-nums">
+                  {formatClock(totalDurationSeconds)}
                 </p>
               </div>
               <div>
