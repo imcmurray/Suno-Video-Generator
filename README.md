@@ -30,8 +30,8 @@ Transform your Suno AI-generated songs into professional HD music videos with AI
 ### Installation
 
 ```bash
-# Install dependencies
-npm install
+# Install the exact dependency versions from package-lock.json
+npm ci
 
 # Run the full development environment (recommended)
 npm run dev:all
@@ -40,6 +40,8 @@ npm run dev:all
 # - Web app (Vite) on http://localhost:3001
 # - Render server (Express) on http://localhost:3002
 ```
+
+Use `npm install <package>` only to change dependencies, and commit the updated `package-lock.json`.
 
 Or run individually:
 ```bash
@@ -378,6 +380,7 @@ npm run build
 
 ```bash
 npm run typecheck    # web app + render server
+npm test             # SRT parsing, grouping, timing and render routes
 ```
 
 ## 🎨 Customization
@@ -419,6 +422,7 @@ Between scenes, you can add crossfade effects using Remotion's transition utilit
 | `npm run dev` | Start Remotion studio (port 3000) |
 | `npm run build:web` | Build web app for production |
 | `npm run build` | Render video with Remotion CLI |
+| `npm test` | Run the automated tests |
 
 ## 🚧 Roadblocks & Solutions
 

@@ -17,6 +17,7 @@ import { generateImagePrompt } from './srt-parser';
 const MIN_SCENE_DURATION = 3;
 const MAX_SCENE_DURATION = 12;
 const INSTRUMENTAL_SPLIT_THRESHOLD = 8; // Split instrumentals longer than 8s
+const MIN_GAP_DURATION = 2; // Shorter gaps do not get an image of their own
 
 /**
  * Convert legacy SceneData[] to LyricLine[] with unique IDs
@@ -60,7 +61,7 @@ function isInstrumentalMarker(lyric: string): boolean {
 /**
  * Check if a lyric is a structural marker like [Verse], [Chorus], [Bridge]
  */
-function isStructuralMarker(lyric: string): boolean {
+export function isStructuralMarker(lyric: string): boolean {
   const cleaned = lyric.trim().toLowerCase();
   const markers = ['verse', 'chorus', 'bridge', 'pre-chorus', 'hook'];
 
@@ -78,7 +79,7 @@ function isStructuralMarker(lyric: string): boolean {
 function normalizeLyric(lyric: string): string {
   return lyric
     .toLowerCase()
-    .replace(/[^\w\s]/g, '') // Remove punctuation
+    .replace(/[^\p{L}\p{M}\p{N}_\s]/gu, '') // Remove punctuation, keep any script
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -207,6 +208,53 @@ function createInstrumentalGroups(
 }
 
 /**
+ * A standalone structural marker that got no scene of its own.
+ * groupIndex is the number of groups that come before it.
+ */
+interface SkippedMarker {
+  line: LyricLine;
+  groupIndex: number;
+}
+
+/** Seconds between two SRT times, free of floating point noise */
+function secondsBetween(from: number, to: number): number {
+  return Math.round((to - from) * 1000) / 1000;
+}
+
+/**
+ * Stretch neighbouring groups over skipped markers, so the video is not black
+ * while a marker is on the timeline. Costs no extra image.
+ */
+function absorbMarkers(groups: SceneGroup[], markers: SkippedMarker[]): void {
+  const unassigned: SkippedMarker[] = [];
+
+  // Last to first, so consecutive markers chain onto the following group
+  for (const marker of [...markers].reverse()) {
+    const { line, groupIndex } = marker;
+    const next = groups[groupIndex];
+
+    if (next && secondsBetween(line.end, next.start) < MIN_GAP_DURATION) {
+      next.start = Math.min(next.start, line.start);
+      next.duration = next.end - next.start;
+      next.lyricLineIds.unshift(line.id);
+    } else {
+      unassigned.unshift(marker);
+    }
+  }
+
+  // First to last, so consecutive markers chain onto the preceding group
+  for (const { line, groupIndex } of unassigned) {
+    const previous = groups[groupIndex - 1];
+
+    if (previous && secondsBetween(previous.end, line.start) < MIN_GAP_DURATION) {
+      previous.end = Math.max(previous.end, line.end);
+      previous.duration = previous.end - previous.start;
+      previous.lyricLineIds.push(line.id);
+    }
+  }
+}
+
+/**
  * Suggest automatic groupings based on duration and structure
  */
 export function suggestGroupings(
@@ -218,6 +266,7 @@ export function suggestGroupings(
 
   const groups: SceneGroup[] = [];
   const groupCounter = { count: 1 };
+  const skippedMarkers: SkippedMarker[] = [];
 
   let i = 0;
   while (i < lyricLines.length) {
@@ -249,6 +298,7 @@ export function suggestGroupings(
     // Check if this is a standalone structural marker (verse/chorus label)
     if (isStructuralMarker(currentLine.lyric)) {
       // Skip structural markers, they don't need their own scene
+      skippedMarkers.push({ line: currentLine, groupIndex: groups.length });
       i++;
       continue;
     }
@@ -295,6 +345,8 @@ export function suggestGroupings(
 
     i = j;
   }
+
+  absorbMarkers(groups, skippedMarkers);
 
   return groups;
 }
@@ -403,7 +455,7 @@ export function calculateGroupingStats(
 export function detectTimelineGaps(
   lyricLines: LyricLine[],
   sceneGroups: SceneGroup[],
-  minGapDuration: number = 2
+  minGapDuration: number = MIN_GAP_DURATION
 ): Array<{ start: number; end: number; duration: number }> {
   // Collect all timeline items (lines + groups)
   const timelineItems = [
@@ -413,18 +465,22 @@ export function detectTimelineGaps(
 
   const gaps: Array<{ start: number; end: number; duration: number }> = [];
 
-  for (let i = 0; i < timelineItems.length - 1; i++) {
-    const currentEnd = timelineItems[i].end;
-    const nextStart = timelineItems[i + 1].start;
-    const gapDuration = nextStart - currentEnd;
+  // An earlier item can outlast later ones, so track the latest end so far
+  let latestEnd = timelineItems[0]?.end ?? 0;
+
+  for (let i = 1; i < timelineItems.length; i++) {
+    const nextStart = timelineItems[i].start;
+    const gapDuration = nextStart - latestEnd;
 
     if (gapDuration >= minGapDuration) {
       gaps.push({
-        start: currentEnd,
+        start: latestEnd,
         end: nextStart,
         duration: gapDuration,
       });
     }
+
+    latestEnd = Math.max(latestEnd, timelineItems[i].end);
   }
 
   return gaps;

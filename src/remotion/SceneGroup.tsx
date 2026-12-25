@@ -1,6 +1,7 @@
 import React from "react";
 import { AbsoluteFill, Img, OffthreadVideo, Loop, interpolate, useCurrentFrame, useVideoConfig } from "remotion";
 import { SceneGroupProps, SceneGroup as SceneGroupType } from "../types";
+import { isStructuralMarker } from "../lib/scene-grouper";
 
 // Helper to determine media type from MediaVersions array (works with blob URLs)
 const getMediaType = (sceneGroup: SceneGroupType): 'image' | 'video' => {
@@ -220,7 +221,10 @@ export const SceneGroup: React.FC<SceneGroupProps> = ({
   // Calculate current time and find active lyric line
   const currentTime = sceneGroup.start + (frame / fps);
   const activeLyricLine = lyricLines.find(
-    (line) => currentTime >= line.start && currentTime < line.end
+    (line) =>
+      !isStructuralMarker(line.lyric ?? "") &&
+      currentTime >= line.start &&
+      currentTime < line.end
   );
 
   // Per-line fade so lyrics don't pop in/out (CSS animations don't run in renders)

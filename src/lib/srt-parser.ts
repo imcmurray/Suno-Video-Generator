@@ -14,11 +14,19 @@ interface SRTSegment {
   text: string;
 }
 
+// Hours (one or more digits), MM, SS, then "," or "." and three millisecond digits
+const TIMESTAMP = String.raw`(\d+):(\d{2}):(\d{2})[,.](\d{3})`;
+const TIMESTAMP_PATTERN = new RegExp(String.raw`^\s*${TIMESTAMP}\s*$`);
+// Any line that looks like it starts a cue, well formed or not
+const CUE_LINE_PATTERN = /^\s*\d[\d:.,]*\s*-->/;
+// A well-formed timing line; trailing cue settings are ignored
+const TIMING_PATTERN = /^\s*([\d:.,]+)\s*-->\s*([\d:.,]+)(?:\s|$)/;
+
 /**
  * Convert SRT timestamp (HH:MM:SS,mmm) to seconds
  */
 export function parseTimestamp(timestamp: string): number {
-  const match = timestamp.match(/(\d{2}):(\d{2}):(\d{2}),(\d{3})/);
+  const match = timestamp.match(TIMESTAMP_PATTERN);
   if (match) {
     const [, h, m, s, ms] = match;
     return (
@@ -35,37 +43,60 @@ export function parseTimestamp(timestamp: string): number {
  * Parse SRT file content and extract timing + text
  */
 export function parseSRT(content: string): SRTSegment[] {
-  // Split by double newlines to get each subtitle block
-  const blocks = content.trim().split(/\n\s*\n/);
+  // Blank lines carry no meaning: cues are delimited by their timing lines.
+  // trim() also removes a leading byte-order mark.
+  const lines = content
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line !== "");
+
+  const cueLineIndexes = lines.flatMap((line, i) =>
+    CUE_LINE_PATTERN.test(line) ? [i] : []
+  );
 
   const segments: SRTSegment[] = [];
 
-  for (const block of blocks) {
-    const lines = block.trim().split("\n");
-    if (lines.length < 3) continue;
+  cueLineIndexes.forEach((cueLineIndex, cue) => {
+    const nextCueLineIndex = cueLineIndexes[cue + 1];
+    const textLines = lines.slice(cueLineIndex + 1, nextCueLineIndex);
 
-    // Line 0: sequence number
-    // Line 1: timestamps
-    // Line 2+: text
-    const timestampLine = lines[1];
-    const text = lines.slice(2).join(" ");
-
-    // Parse timestamps: "00:00:05,000 --> 00:00:10,000"
-    const match = timestampLine.match(/([\d:,]+)\s*-->\s*([\d:,]+)/);
-    if (match) {
-      const [, startTs, endTs] = match;
-      const start = parseTimestamp(startTs);
-      const end = parseTimestamp(endTs);
-      const duration = end - start;
-
-      segments.push({
-        start,
-        end,
-        duration,
-        text: text.trim(),
-      });
+    // Before another cue, a trailing number is that cue's sequence number
+    if (
+      nextCueLineIndex !== undefined &&
+      /^\d+$/.test(textLines[textLines.length - 1] ?? "")
+    ) {
+      textLines.pop();
     }
-  }
+    if (textLines.length === 0) return;
+
+    // A malformed timing line drops the whole cue, text included
+    const match = lines[cueLineIndex].match(TIMING_PATTERN);
+    if (!match) return;
+    const [, startTs, endTs] = match;
+    if (!TIMESTAMP_PATTERN.test(startTs) || !TIMESTAMP_PATTERN.test(endTs)) {
+      return;
+    }
+
+    const start = parseTimestamp(startTs);
+    const end = parseTimestamp(endTs);
+
+    segments.push({
+      start,
+      end,
+      duration: end - start,
+      text: textLines.join(" "),
+    });
+  });
+
+  // An end before its start would give a negative frame count
+  segments.forEach((segment, i) => {
+    if (segment.end < segment.start) {
+      const nextStart = segments[i + 1]?.start ?? segment.start;
+      segment.end = Math.max(segment.start, nextStart);
+      segment.duration = segment.end - segment.start;
+    }
+  });
 
   return segments;
 }

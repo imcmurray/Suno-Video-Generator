@@ -514,7 +514,9 @@ Components there run once per rendered frame (thousands of times per video).
 
 ### Verifying a change to the pipeline
 ```bash
+npm ci
 npm run typecheck
+npm test
 npm run build:web
 npm run server            # then POST a job to /api/render and poll /status
 ```

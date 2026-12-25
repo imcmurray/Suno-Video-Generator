@@ -6,6 +6,7 @@ import fs from "fs";
 import crypto from "crypto";
 import { z } from "zod";
 import { MAX_UPLOAD_BYTES, OUTPUTS_DIR, PUBLIC_URL, UPLOADS_DIR } from "../config";
+import { getSingleParam } from "../route-params";
 
 // ============================================================================
 // FILE TYPE VALIDATION - Strict whitelist for security
@@ -410,7 +411,12 @@ router.post("/render", upload.any(), async (req: Request, res: Response) => {
  * Get the status of a render job
  */
 router.get("/render/:id/status", (req: Request, res: Response) => {
-  const { id } = req.params;
+  const id = getSingleParam(req.params.id);
+  if (id === null) {
+    return res.status(400).json({
+      error: "Invalid render job id",
+    });
+  }
 
   const job = renderQueue.getJob(id);
   if (!job) {
@@ -434,7 +440,12 @@ router.get("/render/:id/status", (req: Request, res: Response) => {
  * Download the rendered video
  */
 router.get("/render/:id/download", (req: Request, res: Response) => {
-  const { id } = req.params;
+  const id = getSingleParam(req.params.id);
+  if (id === null) {
+    return res.status(400).json({
+      error: "Invalid render job id",
+    });
+  }
 
   const job = renderQueue.getJob(id);
   if (!job) {
