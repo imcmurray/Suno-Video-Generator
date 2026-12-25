@@ -10,6 +10,7 @@
     "build": "remotion render",
     "build:web": "vite build",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p server/tsconfig.json",
+    "test": "tsx --test src/lib/*.test.ts src/remotion/*.test.ts server/routes/*.test.ts",
     "upgrade": "remotion upgrade",
     "preview": "remotion preview"
   },
